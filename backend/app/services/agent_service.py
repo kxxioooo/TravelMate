@@ -11,7 +11,9 @@ v0.3.1(契约 §4 / §8):
 - Activity 增加机器可读的 `code` + `params`(值为原始中文 / ID),旧的 `text` 保留兼容。
 """
 
+import asyncio
 import json
+import logging
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -24,6 +26,8 @@ from app.core.locale import DEFAULT_LOCALE
 from app.models.conversation import Conversation
 from app.models.user import User
 from app.services import agent_tools, conversation_service, deepseek_client
+
+logger = logging.getLogger(__name__)
 
 MESSAGE_ROLE_SYSTEM = "system"
 MESSAGE_ROLE_USER = "user"
@@ -405,6 +409,14 @@ async def run_tool_loop(
             arguments = tool_call.get("arguments")
             result = await agent_tools.execute_tool(tool_call["name"], arguments, context)
             activities.append(build_activity(tool_call["name"], arguments, result, locale))
+            # 只保留**当前请求**的工具结果,供本轮多模型交叉验证使用。
+            # 不写 messages 表,不跨 Conversation 共享,也不在关闭时收集。
+            if isinstance(context, dict) and bool(
+                getattr(get_settings(), "multi_agent_debate_enabled", False)
+            ):
+                context.setdefault("_debate_tool_results", []).append(
+                    {"tool": tool_call["name"], "result": result}
+                )
             working.append(
                 {
                     "role": MESSAGE_ROLE_TOOL,
@@ -489,6 +501,17 @@ async def handle_user_message(
         except Exception:  # noqa: BLE001 - 会话可能已进入失败状态,回滚后再抛原异常
             db.rollback()
         raise
+
+    # 6.4 多智能体辩论(可选,默认关闭)。
+    # 放在引用校验**之前**:辩论产出的新正文也要经过 [n] 合法性校验。
+    final_text = await _debate_answer(
+        settings=settings,
+        question=content,
+        baseline=final_text,
+        context=context,
+        evidence_text=evidence_text,
+        locale=locale,
+    )
 
     # 6.5 引用校验:非法编号从正文里剥掉,只回传真实存在的来源
     citations: list[dict[str, Any]] = []
@@ -580,6 +603,83 @@ def _coerce_datetime(value: Any) -> Optional[datetime]:
         return parsed.replace(tzinfo=None) if parsed.tzinfo else parsed
     except Exception:  # noqa: BLE001
         return None
+
+
+#: 辩论阶段数(独立回答 / 互评 / 修订 / 汇总),用于估算整体预算
+_DEBATE_MAX_STAGES = 4
+#: 辩论整体硬上限(秒):实测三家(含豆包推理型)需要 ~162s,
+#: 所以上限必须留足,否则"跑完的辩论会被丢弃、白花 160 秒"。
+_DEBATE_MAX_BUDGET_SECONDS = 300.0
+
+
+async def _debate_answer(
+    *,
+    settings: Any,
+    question: str,
+    baseline: str,
+    context: Any,
+    evidence_text: str,
+    locale: str,
+) -> str:
+    """可选的多智能体辩论(任务书/交付件 MULTI_AGENT_DEBATE)。
+
+    红线:
+    - 默认关闭;关闭时不发任何第三方请求;
+    - 至少需要**第二家**模型(豆包 / Qwen),只有 DeepSeek 时按原回答返回并记日志;
+    - 任何异常 / 超时都回退原回答,**绝不影响聊天可用性**;
+    - 送出去的是"本轮工具结果 + RAG 证据 + 当前问题",不含其他用户数据。
+    """
+    if not bool(getattr(settings, "multi_agent_debate_enabled", False)):
+        return baseline
+
+    providers = list(getattr(settings, "multi_agent_providers", []) or [])
+    if not providers:
+        logger.warning(
+            "多智能体辩论已开启但没有可用的第二家模型(需 DOUBAO_* 或 QWEN_*),本轮按原回答返回"
+        )
+        return baseline
+
+    tool_results: list[dict[str, Any]] = []
+    if isinstance(context, dict):
+        tool_results = list(context.get("_debate_tool_results") or [])
+
+    # 预取的 RAG 证据不是工具调用,但它是本轮的事实依据,必须让参与模型看到
+    if evidence_text:
+        tool_results.append({"tool": "rag_evidence", "result": evidence_text})
+
+    per_call = float(getattr(settings, "multi_agent_timeout_seconds", 45.0) or 45.0)
+    budget = min(max(30.0, per_call * _DEBATE_MAX_STAGES), _DEBATE_MAX_BUDGET_SECONDS)
+
+    try:
+        from app.services.multi_agent_debate_service import run_multi_agent_debate
+
+        result = await asyncio.wait_for(
+            run_multi_agent_debate(
+                question=question,
+                baseline_answer=baseline,
+                tool_results=tool_results,
+                locale=locale,
+            ),
+            timeout=budget,
+        )
+    except Exception as exc:  # noqa: BLE001 - 辩论失败绝不能打断聊天
+        logger.warning("多智能体辩论失败,回退原回答:%s", type(exc).__name__)
+        return baseline
+
+    if getattr(result, "completed", False):
+        answer = getattr(result, "answer", "") or ""
+        if answer.strip():
+            logger.info(
+                "多智能体辩论完成:providers=%s rounds=%s",
+                getattr(result, "providers_used", []),
+                getattr(result, "rounds_completed", 0),
+            )
+            return answer.strip()
+
+    warning = getattr(result, "warning", None)
+    if warning:
+        logger.info("多智能体辩论未完成:%s", warning)
+    return baseline
 
 
 async def _prefetch_rag(

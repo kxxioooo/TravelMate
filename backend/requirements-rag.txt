@@ -1,0 +1,30 @@
+# RAG 知识增强模块的可选依赖(任务书《RAG》§13.1)
+#
+# 与 backend/requirements.txt 分开安装:
+#   pip install -r requirements-rag.txt
+#
+# 为什么分开:本地 Embedding(bge-m3)会拉入 torch(数百 MB),
+# 不跑 RAG 的环境不该被迫装它。RAG_ENABLED=false 时其余功能完全不依赖这些包。
+#
+# 版本锁定说明:以下版本是在本机(Python 3.13 / Windows)实际 import 通过的组合,
+# 升级前请先跑 tests/test_rag_*.py 与一次真实入库 smoke test。
+
+# --- 向量库(Milvus Lite,本地持久化;部署可换 Standalone 的 URI)---
+pymilvus==3.2.2
+milvus-lite==3.2.2
+
+# --- 文档解析与切分 ---
+langchain-text-splitters>=0.3
+pypdf>=5.0
+python-docx>=1.1
+
+# --- Embedding(bge-m3)---
+# torch 是 CPU 版即可;CUDA 环境请按官方指引单独安装对应 wheel
+torch==2.15.0
+transformers==5.23.0
+sentence-transformers==6.3.0
+FlagEmbedding==1.4.2
+
+# 注意:首次使用 bge-m3 会从 HuggingFace 下载约 2.3GB 权重。
+# 离线环境请先设置 HF_HOME / TRANSFORMERS_CACHE 指向已有缓存目录,
+# 或改用 RAG_EMBEDDING_PROVIDER=hash 的显式离线降级(仅测试用)。

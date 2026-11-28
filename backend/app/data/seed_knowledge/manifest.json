@@ -1,0 +1,41 @@
+{
+  "_comment": "RAG 种子资料清单。真实来源与许可必须可追溯;published_at 拿不到就留空,不许猜。",
+  "documents": [
+    {
+      "file": "wuhouci.md",
+      "meta": {
+        "title": "成都武侯祠",
+        "source_type": "seed_file",
+        "source_name": "TravelMate 项目自撰资料",
+        "license_note": "本项目自撰,允许用于项目内测试与演示",
+        "language": "zh-CN",
+        "primary_adcode": "510100",
+        "city_adcodes": [
+          "510100"
+        ],
+        "category": "history",
+        "published_at": null,
+        "approved": true,
+        "review_note": "项目自撰资料,许可明确(项目内测试与演示),已审核"
+      }
+    },
+    {
+      "file": "xihu.md",
+      "meta": {
+        "title": "杭州西湖",
+        "source_type": "seed_file",
+        "source_name": "TravelMate 项目自撰资料",
+        "license_note": "本项目自撰,允许用于项目内测试与演示",
+        "language": "zh-CN",
+        "primary_adcode": "330100",
+        "city_adcodes": [
+          "330100"
+        ],
+        "category": "culture",
+        "published_at": null,
+        "approved": true,
+        "review_note": "项目自撰资料,许可明确(项目内测试与演示),已审核"
+      }
+    }
+  ]
+}

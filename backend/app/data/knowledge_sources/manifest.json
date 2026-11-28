@@ -1,0 +1,154 @@
+{
+  "documents": [
+    {
+      "path": "beijing_palace_museum.md",
+      "title": "故宫博物院（知识库测试资料）",
+      "source_url": "https://zh.wikipedia.org/wiki/故宫博物院",
+      "source_name": "维基百科贡献者",
+      "author": "Wikipedia contributors",
+      "license_note": "CC BY-SA 4.0（基于该来源改写；需保留署名/链接/改动说明；正式使用前复核）",
+      "language": "zh-CN",
+      "city_adcodes": [
+        "110000"
+      ],
+      "category": "history",
+      "approved": true,
+      "review_note": "AI 初审通过(2026-11-21):来源 URL/作者/许可note 齐全;正文为概括性改写,未出现票价/营业时间/评分等动态事实断言(相关词均以『需查官方/以实时为准』限定);无提示词注入文本;adcode 已核对并归一到城市级。对外公开或生产使用前仍需人工复核来源许可与事实。"
+    },
+    {
+      "path": "beijing_summer_palace.md",
+      "title": "颐和园（知识库测试资料）",
+      "source_url": "https://zh.wikipedia.org/wiki/颐和园",
+      "source_name": "维基百科贡献者",
+      "author": "Wikipedia contributors",
+      "license_note": "CC BY-SA 4.0（基于该来源改写；需保留署名/链接/改动说明；正式使用前复核）",
+      "language": "zh-CN",
+      "city_adcodes": [
+        "110000"
+      ],
+      "category": "culture",
+      "approved": true,
+      "review_note": "AI 初审通过(2026-11-21):来源 URL/作者/许可note 齐全;正文为概括性改写,未出现票价/营业时间/评分等动态事实断言(相关词均以『需查官方/以实时为准』限定);无提示词注入文本;adcode 已核对并归一到城市级。对外公开或生产使用前仍需人工复核来源许可与事实。"
+    },
+    {
+      "path": "beijing_badaling.md",
+      "title": "八达岭长城（知识库测试资料）",
+      "source_url": "https://zh.wikipedia.org/wiki/八达岭",
+      "source_name": "维基百科贡献者",
+      "author": "Wikipedia contributors",
+      "license_note": "CC BY-SA 4.0（基于该来源改写；需保留署名/链接/改动说明；正式使用前复核）",
+      "language": "zh-CN",
+      "city_adcodes": [
+        "110000"
+      ],
+      "category": "history",
+      "approved": true,
+      "review_note": "AI 初审通过(2026-11-21):来源 URL/作者/许可note 齐全;正文为概括性改写,未出现票价/营业时间/评分等动态事实断言(相关词均以『需查官方/以实时为准』限定);无提示词注入文本;adcode 已核对并归一到城市级。对外公开或生产使用前仍需人工复核来源许可与事实。"
+    },
+    {
+      "path": "chengdu_wuhou_shrine.md",
+      "title": "成都武侯祠（知识库测试资料）",
+      "source_url": "https://zh.wikipedia.org/wiki/成都武侯祠",
+      "source_name": "维基百科贡献者",
+      "author": "Wikipedia contributors",
+      "license_note": "CC BY-SA 4.0（基于该来源改写；需保留署名/链接/改动说明；正式使用前复核）",
+      "language": "zh-CN",
+      "city_adcodes": [
+        "510100"
+      ],
+      "category": "history",
+      "approved": true,
+      "review_note": "AI 初审通过(2026-11-21):来源 URL/作者/许可note 齐全;正文为概括性改写,未出现票价/营业时间/评分等动态事实断言(相关词均以『需查官方/以实时为准』限定);无提示词注入文本;adcode 已核对并归一到城市级。对外公开或生产使用前仍需人工复核来源许可与事实。"
+    },
+    {
+      "path": "chengdu_dujiangyan.md",
+      "title": "都江堰（知识库测试资料）",
+      "source_url": "https://zh.wikipedia.org/wiki/都江堰",
+      "source_name": "维基百科贡献者",
+      "author": "Wikipedia contributors",
+      "license_note": "CC BY-SA 4.0（基于该来源改写；需保留署名/链接/改动说明；正式使用前复核）",
+      "language": "zh-CN",
+      "city_adcodes": [
+        "510100"
+      ],
+      "category": "culture",
+      "approved": true,
+      "review_note": "AI 初审通过(2026-11-21):来源 URL/作者/许可note 齐全;正文为概括性改写,未出现票价/营业时间/评分等动态事实断言(相关词均以『需查官方/以实时为准』限定);无提示词注入文本;adcode 已核对并归一到城市级。对外公开或生产使用前仍需人工复核来源许可与事实。"
+    },
+    {
+      "path": "hangzhou_west_lake.md",
+      "title": "杭州西湖（知识库测试资料）",
+      "source_url": "https://zh.wikipedia.org/wiki/西湖",
+      "source_name": "维基百科贡献者",
+      "author": "Wikipedia contributors",
+      "license_note": "CC BY-SA 4.0（基于该来源改写；需保留署名/链接/改动说明；正式使用前复核）",
+      "language": "zh-CN",
+      "city_adcodes": [
+        "330100"
+      ],
+      "category": "culture",
+      "approved": true,
+      "review_note": "AI 初审通过(2026-11-21):来源 URL/作者/许可note 齐全;正文为概括性改写,未出现票价/营业时间/评分等动态事实断言(相关词均以『需查官方/以实时为准』限定);无提示词注入文本;adcode 已核对并归一到城市级。对外公开或生产使用前仍需人工复核来源许可与事实。"
+    },
+    {
+      "path": "xian_terracotta_army.md",
+      "title": "秦始皇兵马俑（知识库测试资料）",
+      "source_url": "https://zh.wikipedia.org/wiki/秦始皇兵马俑",
+      "source_name": "维基百科贡献者",
+      "author": "Wikipedia contributors",
+      "license_note": "CC BY-SA 4.0（基于该来源改写；需保留署名/链接/改动说明；正式使用前复核）",
+      "language": "zh-CN",
+      "city_adcodes": [
+        "610100"
+      ],
+      "category": "history",
+      "approved": true,
+      "review_note": "AI 初审通过(2026-11-21):来源 URL/作者/许可note 齐全;正文为概括性改写,未出现票价/营业时间/评分等动态事实断言(相关词均以『需查官方/以实时为准』限定);无提示词注入文本;adcode 已核对并归一到城市级。对外公开或生产使用前仍需人工复核来源许可与事实。"
+    },
+    {
+      "path": "huangshan_mountain.md",
+      "title": "黄山（知识库测试资料）",
+      "source_url": "https://zh.wikipedia.org/wiki/黄山",
+      "source_name": "维基百科贡献者",
+      "author": "Wikipedia contributors",
+      "license_note": "CC BY-SA 4.0（基于该来源改写；需保留署名/链接/改动说明；正式使用前复核）",
+      "language": "zh-CN",
+      "city_adcodes": [
+        "341000"
+      ],
+      "category": "nature",
+      "approved": true,
+      "review_note": "AI 初审通过(2026-11-21):来源 URL/作者/许可note 齐全;正文为概括性改写,未出现票价/营业时间/评分等动态事实断言(相关词均以『需查官方/以实时为准』限定);无提示词注入文本;adcode 已核对并归一到城市级。对外公开或生产使用前仍需人工复核来源许可与事实。"
+    },
+    {
+      "path": "suzhou_humble_administrators_garden.md",
+      "title": "拙政园（知识库测试资料）",
+      "source_url": "https://zh.wikipedia.org/wiki/拙政园",
+      "source_name": "维基百科贡献者",
+      "author": "Wikipedia contributors",
+      "license_note": "CC BY-SA 4.0（基于该来源改写；需保留署名/链接/改动说明；正式使用前复核）",
+      "language": "zh-CN",
+      "city_adcodes": [
+        "320500"
+      ],
+      "category": "culture",
+      "approved": true,
+      "review_note": "AI 初审通过(2026-11-21):来源 URL/作者/许可note 齐全;正文为概括性改写,未出现票价/营业时间/评分等动态事实断言(相关词均以『需查官方/以实时为准』限定);无提示词注入文本;adcode 已核对并归一到城市级。对外公开或生产使用前仍需人工复核来源许可与事实。"
+    },
+    {
+      "path": "lhasa_potala_palace.md",
+      "title": "布达拉宫（知识库测试资料）",
+      "source_url": "https://zh.wikipedia.org/wiki/布达拉宫",
+      "source_name": "维基百科贡献者",
+      "author": "Wikipedia contributors",
+      "license_note": "CC BY-SA 4.0（基于该来源改写；需保留署名/链接/改动说明；正式使用前复核）",
+      "language": "zh-CN",
+      "city_adcodes": [
+        "540100"
+      ],
+      "category": "history",
+      "approved": true,
+      "review_note": "AI 初审通过(2026-11-21):来源 URL/作者/许可note 齐全;正文为概括性改写,未出现票价/营业时间/评分等动态事实断言(相关词均以『需查官方/以实时为准』限定);无提示词注入文本;adcode 已核对并归一到城市级。对外公开或生产使用前仍需人工复核来源许可与事实。"
+    }
+  ]
+}

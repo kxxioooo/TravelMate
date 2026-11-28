@@ -11,6 +11,14 @@ from urllib.parse import quote_plus
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+#: 这些占位符等价于"没填 Key",避免把模板值当成真 Key 去发请求
+_PLACEHOLDER_KEYS = {"", "change_me", "your_api_key", "replace_me", "none", "null"}
+
+
+def _usable_key(value: object) -> bool:
+    """判断一个 Key 是否真的可用(空 / 占位符 / 纯空白都不算)。"""
+    return str(value or "").strip().lower() not in _PLACEHOLDER_KEYS
+
 # app/core/config.py -> backend/app/core/config.py
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = BACKEND_ROOT.parent
@@ -142,6 +150,21 @@ class Settings(BaseSettings):
     #: PPT 最大幻灯片数(超出则拒绝或压缩)
     doc_max_slides: int = 40
 
+    # ---------- 多智能体辩论(第三方交付件 MULTI_AGENT_DEBATE)----------
+    #: 总开关。默认关闭:开启后每轮聊天最多**新增 9 次**模型请求(见 docs)。
+    #: 只有 DeepSeek 一家无法形成辩论:必须再配至少一家(豆包 / Qwen)。
+    multi_agent_debate_enabled: bool = False
+    doubao_api_key: str = ""
+    doubao_base_url: str = "https://ark.cn-beijing.volces.com/api/v3"
+    #: 火山方舟的 Endpoint ID(不是模型名)
+    doubao_model: str = ""
+    qwen_api_key: str = ""
+    qwen_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    qwen_model: str = "qwen-plus"
+    #: 互评轮数(代码里限制 1~3)
+    multi_agent_debate_rounds: int = 1
+    multi_agent_timeout_seconds: float = 45.0
+
     @model_validator(mode="after")
     def _validate_documents(self) -> "Settings":
         if self.doc_max_days <= 0 or self.doc_max_days > 60:
@@ -153,6 +176,28 @@ class Settings(BaseSettings):
         if self.doc_max_per_turn <= 0:
             raise ValueError("DOC_MAX_PER_TURN 必须大于 0")
         return self
+
+    @model_validator(mode="after")
+    def _validate_multi_agent(self) -> "Settings":
+        """辩论轮数/超时必须在安全范围内(代码里还会再夹一次)。"""
+        if not 1 <= int(self.multi_agent_debate_rounds) <= 3:
+            raise ValueError("MULTI_AGENT_DEBATE_ROUNDS 必须在 1~3 之间")
+        if self.multi_agent_timeout_seconds <= 0:
+            raise ValueError("MULTI_AGENT_TIMEOUT_SECONDS 必须大于 0")
+        return self
+
+    @property
+    def multi_agent_providers(self) -> list[str]:
+        """当前**真正可用**的辩论参与方(不含 DeepSeek,它始终可用)。
+
+        只有至少一家可用时辩论才有意义;否则代码会原样返回 Agent 回答。
+        """
+        providers: list[str] = []
+        if _usable_key(self.doubao_api_key) and self.doubao_model.strip():
+            providers.append("doubao")
+        if _usable_key(self.qwen_api_key) and self.qwen_model.strip():
+            providers.append("qwen")
+        return providers
 
     @model_validator(mode="after")
     def _validate_rag(self) -> "Settings":
