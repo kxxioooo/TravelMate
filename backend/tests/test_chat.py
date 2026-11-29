@@ -126,7 +126,7 @@ def test_send_message_persists_user_and_assistant(monkeypatch, client_fixture, u
     assert response.status_code == 200
     body = response.json()
     # 任务书《RAG》§10.1:在原有三个字段上新增 citations(默认空数组)
-    assert set(body) == {"user_message", "assistant_message", "activities", "citations"}
+    # 任务书 v0.3.5 §4.7:新增 artifacts 字段(老客户端可忽略)\n    assert set(body) == {"user_message", "assistant_message", "activities", "citations", "artifacts"}
     # RAG 未启用时不得凭空出现引用
     assert body["citations"] == []
     assert body["user_message"]["role"] == "user"

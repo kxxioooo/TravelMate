@@ -1,18 +1,20 @@
-# TravelMate AI — v0.3.3
+# TravelMate AI — v0.3.5
 
 **v0.1 骨架**:账户系统 + 用户偏好 + 基础 Web Shell + 本地城市搜索 + MySQL 持久化。
 **v0.2 城市旅游信息**:城市搜索历史 + 高德实时天气/穿衣建议 + 景点 + 美食 + 可拖动双栏布局。
 **v0.3 完整 AI Travel Agent**:DeepSeek Chat + 多 Conversation + 多城市 + 会话隔离 + Tool Calling + Agent Activity。
 **v0.3.1 中英双语国际化**:全站 `中文 / English` 切换 + 双语实体展示 + 英文搜索转中文查真实 POI + 翻译缓存。
 **v0.3.2 长期记忆 + RAG 知识增强**:跨会话历史共享 + 长期画像(双开关授权)+ 本地知识库(混合检索 + 引用来源)。
-**v0.3.3 进行中**:高德地图导航与路线规划 + 多智能体辩论(DeepSeek / 豆包 / Qwen)+ AI Agent 文档生成(Word / PowerPoint,渲染层已完成)。
+**v0.3.3**:高德地图导航与路线规划 + 多智能体辩论(DeepSeek / 豆包 / Qwen)。
+**v0.3.5 补齐**:AI Agent 文档生成(Word / PPTX)完整链路(工具调用 → 真文件 → 鉴权下载 → 聊天卡片)、
+AI 聊天框四个用户级开关(跨会话历史 / 长期画像 / 联网搜索 / 多智能体讨论)、10 篇知识资料向量核验脚本。
 
-当前规模:**后端 105 个非空 `.py` + 前端 75 个源文件 + 20 个测试文件**,后端测试 **235 个 test 函数 → 254 个用例**(参数化后),
+当前规模:**后端 113 个非空 `.py` + 前端 80 个源文件 + 25 个测试文件**,后端测试 **273 个 test 函数 → 292 个用例**(参数化后),
 全部跑在内存 SQLite 上,不碰真实 MySQL、不消耗 DeepSeek / 高德 quota。
 
 ---
 
-## v0.3.2 / v0.3.3 新增能力
+## v0.3.2 / v0.3.3 / v0.3.5 新增能力
 
 ### 1. 跨会话记忆与长期画像(《长期画像与跨会话记忆》任务书)
 
@@ -62,6 +64,7 @@
 0003_rag_knowledge      3 张知识表
 0004_rag_citations      1 张引用表
 0005_document_generation 文档生成 2 张表(v0.3.3 进行中)
+0006_assistant_settings            用户级开关表(web_search_enabled / multi_agent_debate_enabled)
 ```
 
 **新库从零 `alembic upgrade head` 建出的结构与 ORM 完全一致(逐表逐列比对,6/6 通过),`downgrade base` 干净回滚**;
@@ -127,22 +130,74 @@
 > 安全密钥**只能**放在 `frontend/.env.development.local`(本地开发);
 > 生产必须按高德官方建议配 Nginx `/_AMapService` 反向代理,只暴露 `VITE_AMAP_JS_SERVICE_HOST`。
 
-### 8. 进行中:v0.3.3 AI Agent 文档生成
+### 8. AI Agent 文档生成(Word / PPTX,v0.3.5 已闭环)
 
-《AI Agent 旅游攻略 Word / PowerPoint 生成模块》进度:
+用户在聊天框说「把刚才的杭州两日游生成 Word / PPT」→ DeepSeek 调受控工具 → 后端组合
+本会话历史(授权时才含跨会话/画像/RAG 证据)生成**经 Pydantic 校验**的行程 →
+`python-docx` / `python-pptx` 生成真文件 → 私有目录保存 + MySQL 元数据 → 聊天里出现可下载卡片。
 
-**已完成**
-- Phase 1:行程数据契约 `schemas/documents.py`(Pydantic `ItineraryDraft`)、文档模块契约
-  `services/documents/contracts.py`(状态 / 错误码 / 安全文件名)、两张表 + 迁移 `0005_document_generation`;
-- Phase 2 渲染层(**34/34 项验证通过**):`template_registry.py`(模板白名单,程序式模板)、
-  `storage.py`(私有目录 / 原子落盘 / SHA256 / 路径穿越防护)、`word_renderer.py`(docx)、
-  `ppt_renderer.py`(pptx,16:9,活动过多自动分页)。真实生成并重新打开校验:Word 38 KB、
-  PPT 35 KB / 7 页;覆盖中文三日游、英文单日、日期未确定、10 活动分页;LibreOffice 渲染确认
-  排版(黑白标题、段落式活动表、无溢出)。
+| 层 | 文件 | 职责 |
+|---|---|---|
+| 契约 | `schemas/documents.py` | `ItineraryDraft` / `TravelDay` / `TravelActivity` / `SourceNote` / `DocumentArtifact` |
+| 契约 | `services/documents/contracts.py` | 状态机、错误码、安全文件名、`GenerationRequest`、`build_safe_tool_result` |
+| 草稿 | `documents/itinerary_builder.py` | 字段提取(中英文数字/城市目录)、上下文收集、JSON 生成(最多修复 1 次)、严格校验 |
+| 数据 | `documents/repository.py` | Job/Document CRUD、owner 过滤、幂等键、每日配额、过期清理 |
+| 编排 | `documents/generation_service.py` | 唯一生成入口:配额 → 幂等 → 抢占 → 渲染 → verify → 原子落盘 → 事务提交 |
+| 渲染 | `documents/word_renderer.py` / `ppt_renderer.py` | 真 OOXML;Word 段落式排版、PPT 16:9 自动分页 |
+| 存储 | `documents/storage.py` | 私有目录、临时文件、原子移动、SHA256、路径穿越防护 |
+| 工具 | `agent_tools.py` | `create_travel_docx` / `create_travel_pptx`(只在 `DOCUMENT_EXPORT_ENABLED=true` 注册) |
+| API | `api/routes/documents.py` | 列表 / 详情 / 鉴权下载 / 删除 / Job 状态 |
+| 前端 | `api/documents.js`、`GeneratedDocumentCard.vue` | blob 下载 + 真实元数据卡片 |
 
-**未完成**:`itinerary_extractor` / `itinerary_builder` / `facts_adapter`、repository 与
-`generation_service` / `download_service` / `cleanup_service`、`create_travel_docx` /
-`create_travel_pptx` 两个工具、`/api/v1/documents/*`、前端文档卡片,以及 pytest 用例。
+**红线(都落进了用例)**:文件没生成成功绝不写 `ready`;DB 提交失败要删已落盘文件;
+同一幂等键只有一个 Job;非 owner 一律 404;下载只走数据库里的 `storage_key`,
+**绝不把磁盘路径放进响应或聊天文本**;缺城市/天数要澄清,不编造日期/票价/开放时间。
+
+**真实端到端实测(真实 DeepSeek + 真实文件)**:`18/18` 通过 —— Word 38.1 KB(39 段、含第 1/2 天、
+日期写「未确定」)、PPTX 34.8 KB(6 页);鉴权下载 `Content-Disposition: attachment`;
+非 owner 下载 404;刷新历史后卡片仍在。
+
+### 9. AI 聊天框四个用户级开关(v0.3.5)
+
+| 开关 | 新用户默认 | 存在哪 |
+|---|---|---|
+| 跨会话历史共享 | **关** | 复用已有 `memory_settings.history_enabled`(不建第二套授权表) |
+| 长期画像学习 | **关** | 复用 `memory_settings.profile_learning_enabled` |
+| 联网搜索 | **关** | 新表 `assistant_settings.web_search_enabled` |
+| 多智能体讨论 | **开** | 新表 `assistant_settings.multi_agent_debate_enabled` |
+
+- UI 在 `ChatInput` 上方(`ChatFeatureControls.vue`),每个开关都有 `el-tooltip` 悬浮说明;
+  首次加载显示**服务器真实值**,保存失败回滚并提示,不做假成功。
+- 有效规则是**服务端能力 AND 用户选择**:
+  `can_search_web = RAG_ENABLED && RAG_WEB_ENABLED && 搜索服务已配置 && 用户开启`;
+  `can_run_debate = MULTI_AGENT_DEBATE_ENABLED && 用户开启 && 可用外部模型 ≥ 1`。
+- 执行点:知识工具的 `allow_web`、`_prefetch_rag(allow_web=)`、`_debate_answer()` 都读同一份
+  **请求级快照**,模型传 `need_latest=true` 也绕不过用户关闭状态;管理员关掉总开关时用户无法越权开启。
+- 用户打开联网但服务端没配搜索 Key 时:允许保存偏好,但响应里 `web_effective=false` +
+  `web_reason=provider_unconfigured`,界面显示「已保存偏好,当前不生效」。
+
+### 10. 10 篇知识资料向量核验(v0.3.5)
+
+`backend/scripts/verify_knowledge_10.py` 支持三种动作,失败**非零退出**:
+
+```bash
+python scripts/verify_knowledge_10.py --check           # 逐篇/逐 chunk/逐向量核对
+python scripts/verify_knowledge_10.py --ingest          # 走已有入库流程后复查
+python scripts/verify_knowledge_10.py --repair-vectors  # 只补"已 published 但缺向量"的 chunk
+```
+
+它逐条比对 manifest、MySQL `published` 文档、`ready` chunk、每 chunk 的 `vector_id` 与
+`index_version`,并另起进程可用 `rag_smoke_test.py` 做真实召回。
+
+**实测结果**:`--check` 退出码 **0**,10/10 全 `[OK] vectors=4/4`,`version=bgem3-4d7ee777`;
+MySQL 侧 `knowledge_documents` 12 篇全 published、`knowledge_chunks` 52 个全 ready 且
+`vector_id` 无 NULL;Milvus `travelmate_knowledge_bgem3_v1` `row_count=52`。
+两个查询各召回 5 条真实 chunk(`dense=ok sparse=ok`)。
+
+> 运行条件:脚本要加载 bge-m3(fp32),**空闲内存需 ≳3 GB**,否则会原生崩溃(0xC0000005);
+> 核验期间不要并发跑 pytest(Milvus Lite 是单进程文件锁)。
+> 注意:库里另有 2 篇**不在 manifest** 的自有种子文档(`成都武侯祠` / `杭州西湖`),会参与检索排序,
+> 属于项目自带资料,不是这 10 篇的一部分。
 
 ---
 
@@ -329,12 +384,25 @@ VITE_AMAP_JS_SECURITY_CODE=你的安全密钥   # 仅限本地开发
 cd backend
 python -m pytest tests -q                  # 全部
 python -m pytest tests/test_rag_*.py -q     # 只跑 RAG
-python -m pytest tests/test_navigation_service.py -q   # 只跑导航(34 个)
+python -m pytest tests/test_navigation_service.py -q   # 导航服务(34 个)
+python -m pytest tests/test_navigation_api.py -q       # 导航 API 鉴权/错误映射(8 个)
+python -m pytest tests/test_document_generation.py -q  # 文档编排 + 真文件(9 个)
+python -m pytest tests/test_documents_api.py -q        # 文档 API 下载/权限(5 个)
+python -m pytest tests/test_assistant_settings.py -q   # 四个开关(13 个)
+python -m pytest tests/test_knowledge_10.py -q         # 10 篇资料一致性(3 个)
 ```
 
-**254 个用例全部通过**,DeepSeek / 高德 / 联网搜索全部 mock 或关闭,不消耗真实 API quota。
+**292 个用例全部通过**,DeepSeek / 高德 / 联网搜索全部 mock 或关闭,不消耗真实 API quota。
 RAG 用例用临时 Milvus 文件 + `hash` 离线 embedding,不需要下载模型。
 导航用例全部 mock 高德,**不需要 Key、不发真实网络请求**。
+文档用例 mock 大模型但**真实渲染文件**;`test_knowledge_10.py` 在 MySQL 不可达时 skip。
+
+两个手工验收脚本(需要真实环境):
+
+```bash
+python scripts/documents_smoke_test.py        # 真渲染 docx/pptx 并重新打开校验(14 项)
+python scripts/verify_knowledge_10.py --check  # 10 篇资料 + 向量完整性(需 ≳3GB 空闲内存)
+```
 
 ---
 
@@ -412,6 +480,32 @@ Cookie: HttpOnly=true, SameSite=Lax, Secure=(APP_ENV=="production")
 错误码:422 = 格式 / 坐标 / 公交缺 `citycode`;404 = POI 不存在;409 = 地点有多个候选;
 502 = 高德超时 / 失败 / 无可用路线。**任何情况下都不返回假路线或估算耗时。**
 
+### 6.6 文档(v0.3.5)
+
+全部要求登录;`user_id` 只来自 Cookie,**请求体不接受 `user_id`**。
+
+| Method | Path | 功能 |
+|---|---|---|
+| GET | `/documents?conversation_id=` | 本人文档列表(含 `assistant_message_id`,刷新历史重建卡片) |
+| GET | `/documents/{document_id}` | 单个文档元数据(非本人 404,过期 410) |
+| GET | `/documents/{document_id}/download` | 鉴权下载:`FileResponse` + `Content-Disposition: attachment` + `Cache-Control: private, no-store` |
+| DELETE | `/documents/{document_id}` | 仅本人;标记删除并删除物理文件(幂等) |
+| GET | `/documents/jobs/{job_id}` | 生成任务状态(只暴露安全状态与 `error_code`) |
+
+`POST /conversations/{id}/messages` 的响应新增 `artifacts[]`,只有**工具真实生成且落库成功**时非空;
+老客户端忽略该字段也完全兼容。
+
+### 6.7 助手开关(v0.3.5)
+
+| Method | Path | 功能 |
+|---|---|---|
+| GET | `/assistant/settings` | 用户保存值 + 服务端能力 + 本次有效状态 |
+| PATCH | `/assistant/settings` | 只接受 `web_search_enabled` / `multi_agent_debate_enabled`(+ 可选 `revision`) |
+
+响应字段区分三层:`*_enabled`(用户选择)、`*_available`(服务端能力)、`*_effective`(本次真正生效),
+并有 `web_reason` / `debate_reason` 说明不可用原因(如 `provider_unconfigured` / `server_disabled`)。
+并发用 `revision` 乐观锁:旧 revision 写入返回 409,不会静默覆盖。
+
 **国际化约定**:所有接口接受 `Accept-Language: zh-CN | en-US`(默认 `zh-CN`),
 `POST /conversations/{id}/messages` 还可显式传 body `locale`(优先级最高)。
 响应在保留原有中文字段的前提下**追加**双语字段与机器可读 code。
@@ -473,3 +567,5 @@ backend       migrations(Alembic) / scripts(CLI) / tests / app/data(城市目录
 | [`docs/MULTI_AGENT_DEBATE_README.md`](docs/MULTI_AGENT_DEBATE_README.md) | 多智能体辩论模块说明(设计边界、provider 配置、成本、测试方案) |
 | [`docs/INTEGRATION_PATCH.md`](docs/INTEGRATION_PATCH.md) | 多智能体辩论的接入补丁说明(当前已由本仓库直接集成) |
 | [`docs/MULTI_AGENT_DEBATE_README.md`](docs/MULTI_AGENT_DEBATE_README.md) §3.0 | 三家 provider 的真实开通状态与实测耗时(模式 A 109 s / 模式 B 162 s) |
+| [`docs/TravelMate_Completion_and_Acceptance_README.md`](docs/TravelMate_Completion_and_Acceptance_README.md) | v0.3.5 补齐与验收任务书(逐文件、逐函数、20 项验收要求) |
+| [`docs/验收矩阵_V0.3.5.md`](docs/验收矩阵_V0.3.5.md) | v0.3.5 的 20 项验收结果(真实输出、命令、失败记录) |

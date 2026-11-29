@@ -44,6 +44,7 @@ ACTIVITY_TYPE_ATTRACTIONS = "attractions"
 ACTIVITY_TYPE_FOOD = "food"
 ACTIVITY_TYPE_KNOWLEDGE = "knowledge"
 ACTIVITY_TYPE_NAVIGATION = "navigation"
+ACTIVITY_TYPE_DOCUMENT = "document"
 ACTIVITY_TYPE_ERROR = "error"
 
 #: code 是前端本地化的唯一来源(契约 §4)
@@ -53,6 +54,7 @@ ACTIVITY_CODE_ATTRACTIONS_FOUND = "agent.attractions_found"
 ACTIVITY_CODE_FOOD_FOUND = "agent.food_found"
 ACTIVITY_CODE_KNOWLEDGE_FOUND = "agent.knowledge_found"
 ACTIVITY_CODE_NAVIGATION_PLANNED = "agent.navigation_planned"
+ACTIVITY_CODE_DOCUMENT_CREATED = "agent.document_created"
 ACTIVITY_CODE_KNOWLEDGE_UNAVAILABLE = "agent.knowledge_unavailable"
 ACTIVITY_CODE_TOOL_REJECTED = "agent.tool_rejected"
 ACTIVITY_CODE_TOOL_FAILED = "agent.tool_failed"
@@ -82,6 +84,14 @@ ACTIVITY_TEXTS: dict[str, dict[str, str]] = {
         "success": "已规划{origin}到{destination}的路线",
         "error": "路线规划失败",
     },
+    agent_tools.TOOL_CREATE_TRAVEL_DOCX: {
+        "success": "已生成 Word 文档",
+        "error": "文档生成失败",
+    },
+    agent_tools.TOOL_CREATE_TRAVEL_PPTX: {
+        "success": "已生成 PPT 演示文稿",
+        "error": "文档生成失败",
+    },
 }
 
 ACTIVITY_TYPES: dict[str, str] = {
@@ -91,6 +101,8 @@ ACTIVITY_TYPES: dict[str, str] = {
     agent_tools.TOOL_SEARCH_FOOD: ACTIVITY_TYPE_FOOD,
     agent_tools.TOOL_SEARCH_TRAVEL_KNOWLEDGE: ACTIVITY_TYPE_KNOWLEDGE,
     agent_tools.TOOL_PLAN_NAVIGATION: ACTIVITY_TYPE_NAVIGATION,
+    agent_tools.TOOL_CREATE_TRAVEL_DOCX: ACTIVITY_TYPE_DOCUMENT,
+    agent_tools.TOOL_CREATE_TRAVEL_PPTX: ACTIVITY_TYPE_DOCUMENT,
 }
 
 ACTIVITY_SUCCESS_CODES: dict[str, str] = {
@@ -100,6 +112,8 @@ ACTIVITY_SUCCESS_CODES: dict[str, str] = {
     agent_tools.TOOL_SEARCH_FOOD: ACTIVITY_CODE_FOOD_FOUND,
     agent_tools.TOOL_SEARCH_TRAVEL_KNOWLEDGE: ACTIVITY_CODE_KNOWLEDGE_FOUND,
     agent_tools.TOOL_PLAN_NAVIGATION: ACTIVITY_CODE_NAVIGATION_PLANNED,
+    agent_tools.TOOL_CREATE_TRAVEL_DOCX: ACTIVITY_CODE_DOCUMENT_CREATED,
+    agent_tools.TOOL_CREATE_TRAVEL_PPTX: ACTIVITY_CODE_DOCUMENT_CREATED,
 }
 
 #: 知识检索"没找到资料"用单独 code(检索确实执行过,只是没有可用证据)
@@ -481,6 +495,7 @@ async def handle_user_message(
     conversation: Conversation,
     content: str,
     locale: str = DEFAULT_LOCALE,
+    feature_snapshot: Any = None,
 ) -> dict[str, Any]:
     """一次完整问答(§35 十步):
 
@@ -499,6 +514,17 @@ async def handle_user_message(
     `locale` 只影响本次新生成内容的语言,历史消息与用户原文一律不翻译。
     """
     settings = get_settings()
+    # 本次请求固定一份开关快照:中途用户改开关不会导致"一半启用一半关闭"
+    if feature_snapshot is None:
+        try:
+            from app.services import assistant_settings_service
+
+            feature_snapshot = assistant_settings_service.resolve_effective_features(
+                db, current_user.id, settings
+            )
+        except Exception:  # noqa: BLE001 - 开关解析失败时退回"用户未开启"
+            feature_snapshot = None
+
 
     # 3. 判断这是不是该 Conversation 的第一条 user message(必须在落库之前判断)
     is_first_user_message = not conversation_service.get_conversation_messages(
@@ -527,12 +553,21 @@ async def handle_user_message(
 
     # 5. 工具运行时上下文 + 回答生成用的动态上下文(城市标签 / 相关历史 / 画像)
     context = build_agent_context(db, current_user.id, conversation, locale)
+    # 把开关快照注入 context:知识工具与辩论层都读它,模型无法绕过
+    if isinstance(context, dict):
+        context["feature_snapshot"] = feature_snapshot
     context_bundle = _build_context_bundle(db, current_user.id, conversation, content, earlier, locale)
 
     # 5.5 预取 RAG 证据(任务书《RAG》§10.1)。
     # 放在工具循环之前:文化/攻略类问题一次检索就够,避免模型多轮重复 embedding 与联网费用。
     rag_context, evidence_text, citation_map = await _prefetch_rag(
-        db, current_user.id, conversation, content, locale
+        db,
+        current_user.id,
+        conversation,
+        content,
+        locale,
+        # 只有"服务端允许 + 用户主动开启"才允许联网检索
+        allow_web=bool(getattr(feature_snapshot, "web_effective", False)),
     )
 
     messages = build_model_messages(earlier, content, locale, context_bundle=context_bundle)
@@ -579,6 +614,35 @@ async def handle_user_message(
         db, conversation.id, conversation_service.MESSAGE_ROLE_ASSISTANT, final_text
     )
 
+    # 7.5 文档附件:只绑定**本轮工具真实生成且 DB-ready** 的文档
+    document_artifacts: list[dict[str, Any]] = []
+    if isinstance(context, dict) and context.get("_document_artifacts"):
+        try:
+            from app.services.documents import repository as document_repository
+
+            for artifact in context["_document_artifacts"]:
+                document_id = str(artifact.get("id") or "")
+                if not document_id:
+                    continue
+                if document_repository.attach_document_to_assistant_message(
+                    db,
+                    user_id=current_user.id,
+                    document_id=document_id,
+                    message_id=assistant_message.id,
+                ):
+                    # 重新读一次,让响应里的 artifact 带上 assistant_message_id
+                    document = document_repository.get_owned_document(
+                        db, current_user.id, document_id
+                    )
+                    document_artifacts.append(
+                        document_repository.to_document_artifact(document)
+                        if document is not None
+                        else artifact
+                    )
+        except Exception:  # noqa: BLE001 - 绑定失败不影响回答本身
+            document_artifacts = []
+            logger.warning("attach documents to assistant message failed")
+
     # 8. + 9.
     conversation.updated_at = _utcnow()
     db.commit()
@@ -596,6 +660,7 @@ async def handle_user_message(
         "assistant_message": assistant_message,
         "activities": activities,
         "citations": citations,
+        "artifacts": document_artifacts,
     }
 
 
@@ -706,6 +771,11 @@ async def _debate_answer(
     - 任何异常 / 超时都回退原回答,**绝不影响聊天可用性**;
     - 送出去的是"本轮工具结果 + RAG 证据 + 当前问题",不含其他用户数据。
     """
+    # 用户关闭辩论(或服务端未配置可用模型)时直接返回基线,不调用任何外部模型
+    snapshot = context.get("feature_snapshot") if isinstance(context, Mapping) else None
+    if snapshot is not None and not getattr(snapshot, "debate_effective", False):
+        return baseline
+
     if not bool(getattr(settings, "multi_agent_debate_enabled", False)):
         return baseline
 
@@ -765,6 +835,7 @@ async def _prefetch_rag(
     conversation: Conversation,
     question: str,
     locale: str,
+    allow_web: bool = False,
 ) -> tuple[Any, str, Any]:
     """在工具循环之前预取 RAG 证据。
 
@@ -804,6 +875,8 @@ async def _prefetch_rag(
             conversation_cities=cities,
             conversation_id=conversation.id,
             locale=locale,
+            # 用户关闭联网时**绝不允许**发起 web 检索(任务书 §6.7)
+            allow_web=bool(allow_web) and bool(getattr(settings, "rag_web_enabled", False)),
             settings=settings,
             embedding=embedding,
             vectors=vectors,

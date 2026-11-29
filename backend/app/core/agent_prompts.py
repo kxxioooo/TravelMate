@@ -67,7 +67,13 @@ AGENT_SYSTEM_PROMPT_ZH = """你是 TravelMate 的旅行规划助手。
 22. 用户没说出行方式就默认 `walking`;明确说"开车/打车"用 `driving`,说"公交/地铁"用 `transit`。
 23. 公交路线需要两端真实 citycode;工具提示缺少 citycode 时,如实说明并建议改用步行/驾车,或让用户在地图页用定位作为起点。
 24. 工具失败(高德不可用 / 没有可用路线)时直接说明无法查询,**不得编造路线、距离或耗时**,也不要输出任何地图链接。
-25. 地图按钮由服务端在工具成功后自动追加,你不要自己拼接 `/navigation?...` 或高德外部 URL。"""
+25. 地图按钮由服务端在工具成功后自动追加,你不要自己拼接 `/navigation?...` 或高德外部 URL。
+
+关于生成文档(工具 `create_travel_docx` / `create_travel_pptx`):
+26. 用户明确要"Word / 文档 / docx"时调用 `create_travel_docx`;要"PPT / 幻灯片"时调用 `create_travel_pptx`。
+27. 只在**本次会话已有城市与天数**时调用;缺城市或天数就先问用户，不要自己编一个行程。
+28. 文档里的日期、票价、开放时间一律不编;拿不准就留空并在回答里说明"需自行确认"。
+29. 工具成功后**不要**输出任何文件路径或下载链接,系统会自动在回复下方显示下载卡片;失败时如实说明原因。"""
 
 #: 英文 System Prompt:语言不同,事实红线与工具边界完全相同
 AGENT_SYSTEM_PROMPT_EN = """You are TravelMate's travel planning assistant.
@@ -155,7 +161,13 @@ About routes and navigation (tool `plan_navigation`):
 24. If the tool fails (AMap unavailable, no route), state that the route cannot be fetched.
     Do not invent routes, distances or durations, and do not output any map link.
 25. The map button is appended by the server after a successful tool call. Do not build
-    `/navigation?...` URLs or external AMap URLs yourself."""
+    `/navigation?...` URLs or external AMap URLs yourself.
+
+About document export (tools `create_travel_docx` / `create_travel_pptx`):
+26. Call `create_travel_docx` when the user asks for a Word document, `create_travel_pptx` for slides.
+27. Only call them when this conversation already has a city and a day count; otherwise ask first.
+28. Never invent dates, ticket prices or opening hours inside the document.
+29. After a successful call, do not print any file path or download link; the UI shows the card."""
 
 #: 向后兼容 v0.3 的引用名(中文版)
 AGENT_SYSTEM_PROMPT = AGENT_SYSTEM_PROMPT_ZH

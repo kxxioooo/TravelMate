@@ -34,6 +34,12 @@ const chatStore = useChatStore()
 const listRef = ref(null)
 
 /** 只有 assistant 的正式回答才展示引用;pening/failed 一律不展示。 */
+function artifactsFor(message) {
+  // 只取该 assistant 消息的附件;没有就是空数组
+  if (!message || message.role !== 'assistant') return []
+  return chatStore.artifactsFor?.(message.id) || []
+}
+
 function citationsFor(message) {
   if (!message || message.role !== 'assistant' || message.pending || message.failed) {
     return []

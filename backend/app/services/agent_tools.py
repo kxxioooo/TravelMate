@@ -24,6 +24,7 @@ from typing import Any, Optional
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.locale import DEFAULT_LOCALE, LOCALE_EN_US
 from app.services import (
@@ -36,6 +37,8 @@ from app.services import (
     weather_service,
 )
 from app.services import navigation_service
+from app.services.documents import generation_service
+from app.services.documents.contracts import DocumentError, GenerationRequest, build_safe_tool_result
 from app.services.amap_client import AmapError
 from app.services.deepseek_client import DeepSeekError
 
@@ -47,6 +50,10 @@ TOOL_SEARCH_FOOD = "search_food"
 TOOL_SEARCH_TRAVEL_KNOWLEDGE = "search_travel_knowledge"
 #: 任务书《高德地图导航与路线规划》§5.1:真实路线规划
 TOOL_PLAN_NAVIGATION = "plan_navigation"
+#: 任务书 v0.3.5 §4.5:Word / PPT 文档生成
+TOOL_CREATE_TRAVEL_DOCX = "create_travel_docx"
+TOOL_CREATE_TRAVEL_PPTX = "create_travel_pptx"
+DOCUMENT_TOOL_NAMES: tuple[str, ...] = (TOOL_CREATE_TRAVEL_DOCX, TOOL_CREATE_TRAVEL_PPTX)
 
 #: 注册给模型的工具(原四个 + RAG 检索)
 AGENT_TOOL_NAMES = (
@@ -56,6 +63,8 @@ AGENT_TOOL_NAMES = (
     TOOL_SEARCH_FOOD,
     TOOL_SEARCH_TRAVEL_KNOWLEDGE,
     TOOL_PLAN_NAVIGATION,
+    TOOL_CREATE_TRAVEL_DOCX,
+    TOOL_CREATE_TRAVEL_PPTX,
 )
 
 #: 给 Agent 不需要一次返回几十条 POI(§29.3 / §29.4)
@@ -117,6 +126,9 @@ _TOOL_PARAMETERS: dict[str, tuple[str, ...]] = {
         "origin_city",
         "destination_city",
     ),
+    # 模型只允许给"文档任务描述"和模板 ID;user_id / 会话 / 路径一律服务端注入
+    TOOL_CREATE_TRAVEL_DOCX: ("request_description", "template_id"),
+    TOOL_CREATE_TRAVEL_PPTX: ("request_description", "template_id"),
 }
 
 #: 知识检索的参数约束(任务书 §10.2)
@@ -421,7 +433,209 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                 },
             },
         },
+        *(
+            [
+                build_document_tool_definition("docx"),
+                build_document_tool_definition("pptx"),
+            ]
+            if document_tools_enabled()
+            else []
+        ),
     ]
+
+#: 文档工具的稳定错误码
+ERROR_DOCUMENT_DISABLED = "DOCUMENT_DISABLED"
+ERROR_DOCUMENT_FAILED = "DOCUMENT_FAILED"
+
+DOCUMENT_DISABLED_MESSAGE = "文档导出功能当前未启用"
+DOCUMENT_FAILED_MESSAGE = "文档生成失败,请稍后再试"
+
+
+def document_tools_enabled(settings: Any = None) -> bool:
+    """文档工具只在 `DOCUMENT_EXPORT_ENABLED=true` 时注册/可执行。"""
+    settings = settings or get_settings()
+    return bool(getattr(settings, "document_export_enabled", False))
+
+
+def enabled_tool_names(settings: Any = None) -> tuple[str, ...]:
+    """当前允许注册给模型的工具名(文档工具按开关过滤)。"""
+    names = [name for name in AGENT_TOOL_NAMES if name not in DOCUMENT_TOOL_NAMES]
+    if document_tools_enabled(settings):
+        names.extend(DOCUMENT_TOOL_NAMES)
+    return tuple(names)
+
+
+def build_document_tool_definition(doc_format: str) -> dict[str, Any]:
+    """文档工具的 JSON Schema:只接收任务描述与模板 ID。"""
+    fmt = "docx" if doc_format == "docx" else "pptx"
+    name = TOOL_CREATE_TRAVEL_DOCX if fmt == "docx" else TOOL_CREATE_TRAVEL_PPTX
+    label = "Word(.docx)" if fmt == "docx" else "PowerPoint(.pptx)"
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": (
+                f"根据本次会话已确认的行程,生成可下载的 {label} 旅游攻略文档。"
+                "只在用户明确要文件时调用;城市与天数由服务端从上下文解析,"
+                "你不要编造日期、票价或开放时间,也不要在回答里输出任何文件路径或链接。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "request_description": {
+                        "type": "string",
+                        "description": "用户对文档的要求原文(例如:把刚才的成都三日游生成 Word)",
+                        "minLength": 2,
+                        "maxLength": 500,
+                    },
+                    "template_id": {
+                        "type": "string",
+                        "description": "可选模板 ID,省略则用默认模板",
+                    },
+                },
+                "required": ["request_description"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def _document_idempotency_key(context: Mapping[str, Any], doc_format: str, description: str) -> str:
+    """同一轮同一格式同一描述只生成一次(防模型重复调用重复计费)。"""
+    import hashlib
+
+    seed = "|".join(
+        [
+            str(context.get("user_id") or ""),
+            str(context.get("conversation_id") or ""),
+            doc_format,
+            (description or "").strip()[:200],
+        ]
+    )
+    return hashlib.sha256(seed.encode("utf-8")).hexdigest()[:48]
+
+
+async def _create_document_tool(
+    context: Mapping[str, Any],
+    doc_format: str,
+    request_description: Optional[str],
+    template_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """两个文档工具的共同实现:校验 → 统一走 generation_service。"""
+    if not document_tools_enabled():
+        return _fail(DOCUMENT_DISABLED_MESSAGE, error_code=ERROR_DOCUMENT_DISABLED)
+
+    description = _clean_str(request_description)
+    if not description:
+        return _fail("请说明要生成什么文档", error_code=navigation_service.ERROR_PLACE_REQUIRED)
+
+    db = context.get("db")
+    user_id = context.get("user_id")
+    conversation_id = context.get("conversation_id")
+    if db is None or user_id is None or conversation_id is None:
+        return _fail(DOCUMENT_FAILED_MESSAGE, error_code=ERROR_DOCUMENT_FAILED)
+
+    request = GenerationRequest(
+        user_id=int(user_id),
+        conversation_id=int(conversation_id),
+        request_text=description,
+        doc_format=doc_format,  # type: ignore[arg-type]
+        locale=_context_locale(context),
+        template_id=_clean_str(template_id),
+        idempotency_key=_document_idempotency_key(context, doc_format, description),
+    )
+
+    try:
+        outcome = await generation_service.generate_document_async(db, request)
+    except DocumentError as exc:
+        return _fail(exc.message, error_code=exc.code)
+    except Exception:  # noqa: BLE001 - 文档失败不能中断整轮工具循环
+        return _fail(DOCUMENT_FAILED_MESSAGE, error_code=ERROR_DOCUMENT_FAILED)
+
+    artifact = outcome.artifact
+    if outcome.status == "ready" and artifact is not None:
+        # build_safe_tool_result 返回的是**裸 data**,这里必须包成工具统一信封,
+        # 否则 build_activity 会因为缺少 ok 而把成功记成失败。
+        data = build_safe_tool_result(
+            status="ready",
+            document_id=artifact.id,
+            job_id=artifact.job_id,
+            filename=artifact.filename,
+            doc_format=artifact.format,
+            size_bytes=artifact.size_bytes,
+            created_at=artifact.created_at,
+            expires_at=artifact.expires_at,
+        )
+        # 记录到 context,供 agent_service 回传前端
+        if isinstance(context, dict):
+            context.setdefault("_document_artifacts", []).append(artifact.model_dump(mode="json"))
+        return _ok(data)
+
+    if outcome.missing_fields:
+        data = build_safe_tool_result(
+            status="needs_clarification",
+            error_code=outcome.error_code,
+            message=outcome.message,
+            missing_fields=outcome.missing_fields,
+        )
+        payload = _fail(
+            outcome.message or "需要先明确城市和天数",
+            error_code=outcome.error_code or ERROR_DOCUMENT_FAILED,
+        )
+        payload["data"] = data
+        return payload
+
+    return _fail(
+        outcome.message or DOCUMENT_FAILED_MESSAGE,
+        error_code=outcome.error_code or ERROR_DOCUMENT_FAILED,
+    )
+
+
+async def create_travel_docx_tool(
+    context: Mapping[str, Any],
+    request_description: Optional[str] = None,
+    template_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """生成 Word 文档(v0.3.5 §4.5)。"""
+    return await _create_document_tool(context, "docx", request_description, template_id)
+
+
+async def create_travel_pptx_tool(
+    context: Mapping[str, Any],
+    request_description: Optional[str] = None,
+    template_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """生成 PPT 文档(v0.3.5 §4.5)。"""
+    return await _create_document_tool(context, "pptx", request_description, template_id)
+
+
+def extract_document_artifacts(tool_results: Any) -> list[dict[str, Any]]:
+    """只取**真实成功且 DB-ready** 的 artifact;去重并最多 2 份。"""
+    artifacts: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in tool_results or []:
+        if not isinstance(item, Mapping):
+            continue
+        # 只认"真的成功"的信封
+        if item.get("ok") is False:
+            continue
+        data = item.get("data")
+        if not isinstance(data, Mapping):
+            continue
+        if data.get("status") != "ready":
+            continue
+        artifact = data.get("artifact")
+        if not isinstance(artifact, Mapping):
+            continue
+        document_id = str(artifact.get("id") or "")
+        if not document_id or document_id in seen:
+            continue
+        seen.add(document_id)
+        artifacts.append(dict(artifact))
+        if len(artifacts) >= 2:
+            break
+    return artifacts
+
 
 #: 导航工具的城市缺失文案(与其它工具区分:这里只是"软上下文"没给城市)
 NAVIGATION_CITY_REQUIRED_MESSAGE = "请说明城市,或先在会话里绑定一个城市再规划路线"
@@ -689,6 +903,13 @@ async def search_travel_knowledge_tool(
     embedding = None
     vectors = None
     index_version: Optional[str] = None
+
+    # 用户级联网开关:只有"服务端允许 + 用户开启"才允许发外部检索请求
+    snapshot = context.get("feature_snapshot") if isinstance(context, Mapping) else None
+    web_allowed = (
+        bool(getattr(snapshot, "web_effective", False)) if snapshot is not None else False
+    )
+
     try:
         from app.services.rag.embedding_provider import get_embedding_provider
         from app.services.rag.vector_store import get_vector_store
@@ -715,7 +936,8 @@ async def search_travel_knowledge_tool(
             embedding=embedding,
             vectors=vectors,
             index_version=index_version,
-            allow_web=bool(need_latest),
+            # 用户关闭联网时,即使模型传 need_latest=true 也不允许发外部请求
+            allow_web=bool(need_latest) and web_allowed,
             max_chars=int(getattr(settings, "rag_max_evidence_chars", 6000) or 6000),
         )
     except Exception:  # noqa: BLE001 - 检索异常不能中断整轮工具循环
@@ -776,6 +998,10 @@ async def execute_tool(
     if not isinstance(arguments, Mapping):
         return _fail(INVALID_ARGUMENTS_MESSAGE)
 
+    # 文档工具关闭时按"禁用"拒绝,而不是让模型看到"未知工具"
+    if tool_name in DOCUMENT_TOOL_NAMES and not document_tools_enabled():
+        return _fail(DOCUMENT_DISABLED_MESSAGE, error_code=ERROR_DOCUMENT_DISABLED)
+
     allowed = _TOOL_PARAMETERS[tool_name]
     kwargs = {key: arguments[key] for key in allowed if key in arguments}
 
@@ -792,6 +1018,10 @@ async def execute_tool(
             return await search_travel_knowledge_tool(context, **kwargs)
         if tool_name == TOOL_PLAN_NAVIGATION:
             return await plan_navigation_tool(context, **kwargs)
+        if tool_name == TOOL_CREATE_TRAVEL_DOCX:
+            return await create_travel_docx_tool(context, **kwargs)
+        if tool_name == TOOL_CREATE_TRAVEL_PPTX:
+            return await create_travel_pptx_tool(context, **kwargs)
     except Exception:  # noqa: BLE001 - 单个工具失败绝不能中断整轮工具循环
         return _fail(TOOL_FAILED_MESSAGE.format(name=tool_name))
 

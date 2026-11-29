@@ -489,6 +489,43 @@ export default {
     locate_failed: '定位失败或未授权,请手动输入起点',
     nav_button: '导航',
   },
+  documents: {
+    download: '下载',
+    downloading: '下载中…',
+    retry: '重试',
+    expired: '已过期',
+    not_found: '文件不存在或已被删除',
+    download_failed: '下载失败,请稍后重试',
+    format_docx: 'Word 文档',
+    format_pptx: 'PPT 演示文稿',
+    size_unknown: '大小未知',
+  },
+  chatFeatures: {
+    aria_label: 'AI 对话功能开关',
+    history: {
+      label: '跨会话历史共享',
+      tooltip:
+        '开启后,AI 可在你的授权范围内检索其他对话中与当前问题相关的历史内容;不会合并或公开原始聊天记录。可随时关闭。',
+    },
+    profile: {
+      label: '长期画像学习',
+      tooltip:
+        '开启后,系统可从你的对话中提取稳定旅行偏好、预算及习惯,用于改进个性化建议;可以查看、编辑和删除记忆。',
+    },
+    web: {
+      label: '联网搜索',
+      tooltip:
+        '开启后,AI 在需要最新资料或本地知识不足时可以查询公开网页,并在回答中展示真实来源;关闭后不使用网页搜索。',
+      unavailable: '服务端未配置搜索服务',
+      saved_not_effective: '已保存偏好,当前不生效',
+    },
+    debate: {
+      label: '多智能体讨论',
+      tooltip:
+        '开启后,DeepSeek 可与豆包、通义千问对复杂旅行问题进行交叉分析,再整合回答;可能增加等待时间。关闭后仍使用普通 AI 对话。',
+      unavailable: '服务端未配置可用的外部模型',
+    },
+  },
   common: {
     unknown: '暂无信息',
     loading: '加载中…',

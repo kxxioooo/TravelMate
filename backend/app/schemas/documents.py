@@ -178,6 +178,8 @@ class DocumentArtifact(BaseModel):
     created_at: datetime | None = None
     expires_at: datetime | None = None
     download_url: str = ""
+    #: 绑定的 assistant 消息(仅本人可见);刷新历史时按它重建附件卡片
+    assistant_message_id: int | None = None
 
 
 class DocumentGenerationOutcome(BaseModel):

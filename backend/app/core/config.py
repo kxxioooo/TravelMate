@@ -158,7 +158,7 @@ class Settings(BaseSettings):
     # ---------- 多智能体辩论(第三方交付件 MULTI_AGENT_DEBATE)----------
     #: 总开关。默认关闭:开启后每轮聊天最多**新增 9 次**模型请求(见 docs)。
     #: 只有 DeepSeek 一家无法形成辩论:必须再配至少一家(豆包 / Qwen)。
-    multi_agent_debate_enabled: bool = False
+    multi_agent_debate_enabled: bool = True
     doubao_api_key: str = ""
     doubao_base_url: str = "https://ark.cn-beijing.volces.com/api/v3"
     #: 火山方舟的 Endpoint ID(不是模型名)

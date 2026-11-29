@@ -83,4 +83,6 @@ async def send_message_endpoint(
         activities=result["activities"],
         # 只有真正检索到证据时才非空;没有证据就是空数组,绝不虚构引用
         citations=result.get("citations") or [],
+        # 只在工具真实生成并落库成功时才有值;绝不根据回答文本猜测文件
+        artifacts=result.get("artifacts") or [],
     )

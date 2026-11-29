@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 
+import { getDocuments } from '../api/documents'
 import { getMessages, sendMessage } from '../api/chat'
 import { toErrorInfo } from '../api/http'
 import { getMessageCitations, getRagStatus } from '../api/rag'
@@ -46,6 +47,30 @@ function normalizeMessage(item, fallbackId) {
  * 并且用数组引用做流标记 —— 会话切换后,旧请求的结果会被直接丢弃,
  * 保证 A 的消息永远不会落到 B(§5.2 / §45)。
  */
+
+/** 只接受白名单字段的 artifact;缺 id/filename 的一律丢弃。 */
+export function normalizeArtifact(value) {
+  if (!value || typeof value !== 'object') return null
+  const id = String(value.id || '')
+  const filename = String(value.filename || '')
+  const docFormat = String(value.format || '')
+  if (!id || !filename || !['docx', 'pptx'].includes(docFormat)) return null
+  return {
+    id,
+    job_id: String(value.job_id || ''),
+    filename,
+    format: docFormat,
+    status: String(value.status || ''),
+    mime_type: String(value.mime_type || ''),
+    size_bytes: Number(value.size_bytes || 0),
+    created_at: value.created_at || null,
+    expires_at: value.expires_at || null,
+    download_url: String(value.download_url || ''),
+    // 历史列表接口带 assistant_message_id(允许为空)
+    message_id: value.assistant_message_id ?? value.message_id ?? null,
+  }
+}
+
 export const useChatStore = defineStore('chat', {
   state: () => ({
     messages: [],
@@ -69,6 +94,11 @@ export const useChatStore = defineStore('chat', {
      * 由 MessageList 懒加载一次。切会话时整体清空,防止"上一会话残影"。
      */
     citationsByMessageId: {},
+    /**
+     * 每条 assistant 消息的文档附件(任务书 v0.3.5 §4.7)。
+     * 只存服务端返回的 artifact 元数据,绝不根据回复文本猜文件。
+     */
+    artifactsByMessageId: {},
     /** RAG 是否启用(只查一次;未启用时完全不去请求引用)。 */
     ragEnabled: false,
     ragStatusLoaded: false,
@@ -82,6 +112,29 @@ export const useChatStore = defineStore('chat', {
      * 让上一条会话的消息短暂可见。历史 content 不翻译。
      * 任务书 §3.4:再用请求序号 + 会话 ID 双重校验,丢弃迟到响应。
      */
+    /**
+     * 历史文档:按 assistant_message_id 分组,防止刷新后卡片消失。
+     */
+    async loadConversationDocuments(conversationId) {
+      if (!conversationId) return {}
+      const list = await getDocuments(conversationId)
+      const grouped = {}
+      for (const raw of Array.isArray(list) ? list : []) {
+        const artifact = normalizeArtifact(raw)
+        if (!artifact || !artifact.message_id) continue
+        const key = artifact.message_id
+        grouped[key] = [...(grouped[key] || []), artifact]
+      }
+      // 只覆盖本次会话,避免清掉别的会话(实际上切会话已清空)
+      this.artifactsByMessageId = { ...this.artifactsByMessageId, ...grouped }
+      return grouped
+    },
+
+    /** 某条消息的附件(空数组表示没有,绝不编造)。 */
+    artifactsFor(messageId) {
+      return this.artifactsByMessageId?.[messageId] || []
+    },
+
     async loadMessages(conversationId) {
       const token = ++this.requestSeq
 
@@ -98,6 +151,7 @@ export const useChatStore = defineStore('chat', {
       this.activities = []
       // 任务书《RAG》§11.4:切会话必须同时清空引用,防止上一会话的来源残影
       this.citationsByMessageId = {}
+      this.artifactsByMessageId = {}
       this.error = null
       this.isSending = false
 
@@ -111,6 +165,8 @@ export const useChatStore = defineStore('chat', {
         this.messages = (Array.isArray(data) ? data : [])
           .map((item, index) => normalizeMessage(item, `message-${index}`))
           .filter(Boolean)
+        // 刷新历史后重建附件卡片(防止刷新丢卡片)
+        this.loadConversationDocuments(conversationId).catch(() => {})
         return this.messages
       } catch (error) {
         if (token !== this.requestSeq || this.activeConversationId !== conversationId) {
@@ -207,6 +263,17 @@ export const useChatStore = defineStore('chat', {
             ...this.citationsByMessageId,
             [assistantMessage.id]: citations,
           }
+
+          // 7.6 文档附件:只采信后端返回的 artifact 元数据
+          const artifacts = (Array.isArray(data?.artifacts) ? data.artifacts : [])
+            .map(normalizeArtifact)
+            .filter(Boolean)
+          if (artifacts.length) {
+            this.artifactsByMessageId = {
+              ...this.artifactsByMessageId,
+              [assistantMessage.id]: artifacts,
+            }
+          }
         }
 
         // 8. activities = 后端真实 activities;空数组就什么都不显示
@@ -249,11 +316,13 @@ export const useChatStore = defineStore('chat', {
     clearChatState() {
       // 序号自增 = 让所有在途请求立即失效(任务书 §3.4)
       this.requestSeq += 1
+      this.artifactsByMessageId = {}
       this.activeConversationId = null
       this.messages = []
       this.activities = []
       // 引用也要清:否则新会话会短暂显示上一个会话的来源
       this.citationsByMessageId = {}
+      this.artifactsByMessageId = {}
       this.error = null
       this.isSending = false
     },

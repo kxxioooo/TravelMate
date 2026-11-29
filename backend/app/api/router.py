@@ -12,11 +12,13 @@ v0.3 在这里 include conversations / chat(chat 与 conversations 共用 /conve
 from fastapi import APIRouter
 
 from app.api.routes import (
+    assistant_settings,
     attractions,
     auth,
     chat,
     city,
     conversations,
+    documents,
     food,
     memory,
     navigation,
@@ -32,6 +34,7 @@ def build_api_router() -> APIRouter:
     """创建带统一前缀的 APIRouter,并挂载各版本的全部路由。"""
     router = APIRouter(prefix=API_PREFIX)
     router.include_router(auth.router)
+    router.include_router(assistant_settings.router)
     router.include_router(preferences.router)
     router.include_router(city.router)
     router.include_router(weather.router)
@@ -41,5 +44,6 @@ def build_api_router() -> APIRouter:
     router.include_router(chat.router)
     router.include_router(memory.router)
     router.include_router(rag.router)
+    router.include_router(documents.router)
     router.include_router(navigation.router)
     return router

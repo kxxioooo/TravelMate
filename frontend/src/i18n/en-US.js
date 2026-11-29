@@ -498,6 +498,43 @@ export default {
     locate_failed: 'Location failed or was denied. Please enter the origin manually.',
     nav_button: 'Navigate',
   },
+  documents: {
+    download: 'Download',
+    downloading: 'Downloading…',
+    retry: 'Retry',
+    expired: 'Expired',
+    not_found: 'File not found or deleted',
+    download_failed: 'Download failed. Please try again.',
+    format_docx: 'Word document',
+    format_pptx: 'PowerPoint deck',
+    size_unknown: 'Unknown size',
+  },
+  chatFeatures: {
+    aria_label: 'AI chat feature toggles',
+    history: {
+      label: 'Cross-chat history',
+      tooltip:
+        'Use relevant history from your other chats; original records stay separate; can disable anytime.',
+    },
+    profile: {
+      label: 'Long-term profile',
+      tooltip:
+        'Learn stable preferences and travel habits to improve suggestions; you can view, edit and delete memory.',
+    },
+    web: {
+      label: 'Web search',
+      tooltip:
+        'Allow on-demand public web search when up-to-date sources are needed; results show real sources; disabled means no web search.',
+      unavailable: 'Search provider is not configured on the server',
+      saved_not_effective: 'Preference saved but not effective now',
+    },
+    debate: {
+      label: 'Multi-model review',
+      tooltip:
+        'DeepSeek can cross-check complex travel questions with Doubao and Qwen, then merge the answer; may add latency. Normal AI chat when disabled.',
+      unavailable: 'No external model is configured on the server',
+    },
+  },
   common: {
     unknown: 'Information unavailable',
     loading: 'Loading…',

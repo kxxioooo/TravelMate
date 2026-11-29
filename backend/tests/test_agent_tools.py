@@ -133,6 +133,9 @@ def test_get_user_preferences_tool(db_session):
         ["city_name", "need_latest", "query"],
         # 任务书《高德地图导航与路线规划》§5.1:第六个工具 plan_navigation
         ["city_name", "destination", "destination_city", "mode", "origin", "origin_city"],
+        # 任务书 v0.3.5 §4.5:文档工具(仅在 DOCUMENT_EXPORT_ENABLED=true 时注册)
+        ["request_description", "template_id"],
+        ["request_description", "template_id"],
     ]
     # 原有四个工具一个都不能少
     for legacy in (

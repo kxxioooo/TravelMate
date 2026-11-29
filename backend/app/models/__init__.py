@@ -45,3 +45,5 @@ __all__ = [
     "user",
     "user_profile",
 ]
+
+from app.models.assistant_settings import AssistantSettings  # noqa: F401
