@@ -43,6 +43,7 @@ ACTIVITY_TYPE_WEATHER = "weather"
 ACTIVITY_TYPE_ATTRACTIONS = "attractions"
 ACTIVITY_TYPE_FOOD = "food"
 ACTIVITY_TYPE_KNOWLEDGE = "knowledge"
+ACTIVITY_TYPE_NAVIGATION = "navigation"
 ACTIVITY_TYPE_ERROR = "error"
 
 #: code 是前端本地化的唯一来源(契约 §4)
@@ -51,6 +52,7 @@ ACTIVITY_CODE_WEATHER_FOUND = "agent.weather_found"
 ACTIVITY_CODE_ATTRACTIONS_FOUND = "agent.attractions_found"
 ACTIVITY_CODE_FOOD_FOUND = "agent.food_found"
 ACTIVITY_CODE_KNOWLEDGE_FOUND = "agent.knowledge_found"
+ACTIVITY_CODE_NAVIGATION_PLANNED = "agent.navigation_planned"
 ACTIVITY_CODE_KNOWLEDGE_UNAVAILABLE = "agent.knowledge_unavailable"
 ACTIVITY_CODE_TOOL_REJECTED = "agent.tool_rejected"
 ACTIVITY_CODE_TOOL_FAILED = "agent.tool_failed"
@@ -76,6 +78,10 @@ ACTIVITY_TEXTS: dict[str, dict[str, str]] = {
         "success": "已检索旅行知识库",
         "error": "知识库检索失败",
     },
+    agent_tools.TOOL_PLAN_NAVIGATION: {
+        "success": "已规划{origin}到{destination}的路线",
+        "error": "路线规划失败",
+    },
 }
 
 ACTIVITY_TYPES: dict[str, str] = {
@@ -84,6 +90,7 @@ ACTIVITY_TYPES: dict[str, str] = {
     agent_tools.TOOL_SEARCH_ATTRACTIONS: ACTIVITY_TYPE_ATTRACTIONS,
     agent_tools.TOOL_SEARCH_FOOD: ACTIVITY_TYPE_FOOD,
     agent_tools.TOOL_SEARCH_TRAVEL_KNOWLEDGE: ACTIVITY_TYPE_KNOWLEDGE,
+    agent_tools.TOOL_PLAN_NAVIGATION: ACTIVITY_TYPE_NAVIGATION,
 }
 
 ACTIVITY_SUCCESS_CODES: dict[str, str] = {
@@ -92,6 +99,7 @@ ACTIVITY_SUCCESS_CODES: dict[str, str] = {
     agent_tools.TOOL_SEARCH_ATTRACTIONS: ACTIVITY_CODE_ATTRACTIONS_FOUND,
     agent_tools.TOOL_SEARCH_FOOD: ACTIVITY_CODE_FOOD_FOUND,
     agent_tools.TOOL_SEARCH_TRAVEL_KNOWLEDGE: ACTIVITY_CODE_KNOWLEDGE_FOUND,
+    agent_tools.TOOL_PLAN_NAVIGATION: ACTIVITY_CODE_NAVIGATION_PLANNED,
 }
 
 #: 知识检索"没找到资料"用单独 code(检索确实执行过,只是没有可用证据)
@@ -273,7 +281,26 @@ def _activity_params(
         params["city_adcode"] = city_adcode
     if keyword and tool_name in (agent_tools.TOOL_SEARCH_ATTRACTIONS, agent_tools.TOOL_SEARCH_FOOD):
         params["keyword"] = keyword
+
+    # 导航:显示"起点 → 终点",让用户一眼看出规划的是哪一段
+    if tool_name == agent_tools.TOOL_PLAN_NAVIGATION:
+        origin = _clean_str(_as_mapping(data.get("origin")).get("name")) or pick("origin")
+        destination = (
+            _clean_str(_as_mapping(data.get("destination")).get("name")) or pick("destination")
+        )
+        if origin:
+            params["origin"] = origin
+        if destination:
+            params["destination"] = destination
+        mode = pick("mode")
+        if mode:
+            params["mode"] = mode
     return params
+
+
+def _as_mapping(value: Any) -> Mapping[str, Any]:
+    """把可能为 None / 非 Mapping 的值收敛成 Mapping(只用于读字段)。"""
+    return value if isinstance(value, Mapping) else {}
 
 
 def build_activity(
@@ -357,7 +384,9 @@ def build_activity(
     if tool_name == agent_tools.TOOL_SEARCH_FOOD and keyword:
         text = f"已找到{city}“{keyword}”相关餐厅"
     else:
-        text = texts["success"].format(city=city)
+        # 用 format_map + 缺省值:不同工具的文案占位符不同(city / origin / destination),
+        # 直接 .format(city=...) 会在导航工具上抛 KeyError。
+        text = texts["success"].format_map(_MissingTolerant(city=city, **params))
     return {
         "type": activity_type,
         "status": ACTIVITY_STATUS_SUCCESS,
@@ -365,6 +394,13 @@ def build_activity(
         "params": params,
         "text": text,
     }
+
+
+class _MissingTolerant(dict):
+    """str.format_map 用:缺失的占位符渲染成空串,而不是抛 KeyError。"""
+
+    def __missing__(self, key: str) -> str:  # noqa: D105 - 见类文档
+        return ""
 
 
 async def run_tool_loop(
@@ -409,6 +445,17 @@ async def run_tool_loop(
             arguments = tool_call.get("arguments")
             result = await agent_tools.execute_tool(tool_call["name"], arguments, context)
             activities.append(build_activity(tool_call["name"], arguments, result, locale))
+            # 导航:只暂存**服务端生成并验证过**的站内路径(模型无法伪造),
+            # 供 handle_user_message 在最终回答里追加地图按钮。
+            if tool_call["name"] == agent_tools.TOOL_PLAN_NAVIGATION and isinstance(result, dict):
+                nav_data = result.get("data") or {}
+                nav_path = nav_data.get("map_path") if isinstance(nav_data, dict) else None
+                if (
+                    result.get("ok")
+                    and isinstance(nav_path, str)
+                    and nav_path.startswith("/navigation?")
+                ):
+                    context.setdefault("_navigation_paths", []).append(nav_path)
             # 只保留**当前请求**的工具结果,供本轮多模型交叉验证使用。
             # 不写 messages 表,不跨 Conversation 共享,也不在关闭时收集。
             if isinstance(context, dict) and bool(
@@ -524,6 +571,9 @@ async def handle_user_message(
         except Exception:  # noqa: BLE001 - 引用处理失败不影响正文
             citations = []
 
+    # 6.6 导航链接:只有本轮真的规划成功才追加,且只用服务端生成的相对路径
+    final_text = _append_navigation_link(final_text, context)
+
     # 7. 只保存最终 assistant 消息(工具临时消息不落库)
     assistant_message = conversation_service.append_message(
         db, conversation.id, conversation_service.MESSAGE_ROLE_ASSISTANT, final_text
@@ -547,6 +597,33 @@ async def handle_user_message(
         "activities": activities,
         "citations": citations,
     }
+
+
+#: 前端把这条站内链接渲染成"在 TravelMate 地图中查看"按钮
+NAVIGATION_LINK_LABEL = "TravelMateMap"
+
+
+def _append_navigation_link(text: str, context: Mapping[str, Any]) -> str:
+    """把本轮**已验证**的站内地图路径追加到回答末尾。
+
+    只接受以 ``/navigation?`` 开头的相对路径:模型无法伪造外部 URL,
+    也不会把高德官方 URI 混进来(那是另一个字段)。重复调用只保留最后一条。
+    """
+    if not isinstance(context, Mapping):
+        return text
+    paths = context.get("_navigation_paths")
+    if not paths:
+        return text
+
+    path = str(paths[-1])
+    if not path.startswith("/navigation?"):
+        return text
+
+    marker = f"[{NAVIGATION_LINK_LABEL}]({path})"
+    body = (text or "").rstrip()
+    if marker in body:
+        return body
+    return f"{body}\n\n{marker}" if body else marker
 
 
 def _persist_citations(

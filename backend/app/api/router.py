@@ -19,6 +19,7 @@ from app.api.routes import (
     conversations,
     food,
     memory,
+    navigation,
     preferences,
     rag,
     weather,
@@ -40,4 +41,5 @@ def build_api_router() -> APIRouter:
     router.include_router(chat.router)
     router.include_router(memory.router)
     router.include_router(rag.router)
+    router.include_router(navigation.router)
     return router

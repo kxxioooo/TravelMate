@@ -38,6 +38,7 @@
           :key="item.poi_id"
           :attraction="item"
           @open-detail="openAttractionDetail"
+        @navigate="goToNavigation"
         />
       </div>
 
@@ -60,6 +61,7 @@
 import { Search } from '@element-plus/icons-vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 
 import { useAttractionStore } from '../../stores/attractions'
 import { displayOrUnknown } from '../../utils/display'
@@ -84,6 +86,7 @@ const emit = defineEmits(['search'])
 const { t } = useI18n()
 
 const attractionStore = useAttractionStore()
+const router = useRouter()
 
 const keyword = ref('')
 /** 本次挂载是否已经自动补过一次默认景点,避免重复请求。 */
@@ -161,6 +164,21 @@ function resetToDefault() {
 /** 打开详情:交给 store,弹窗由 CityWorkspace 承载。 */
 function openAttractionDetail(poiId) {
   attractionStore.openDetail(poiId)
+}
+
+/** 景点 → 地图页:只传真实 poi_id,坐标由后端查高德,前端不猜 */
+function goToNavigation(attraction) {
+  if (!attraction?.poi_id) return
+  router.push({
+    name: 'navigation',
+    query: {
+      destination_poi: attraction.poi_id,
+      destination_name: attraction.name || '',
+      // 带上城市,否则地图页搜索起点时没有 city 可用
+      city: props.city || '',
+      mode: 'walking',
+    },
+  })
 }
 
 watch(

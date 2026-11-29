@@ -56,6 +56,11 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-chat"
 
+    # 导航与路线规划(任务书《高德地图导航与路线规划》):默认开启,
+    # 但真正的门禁是 AMAP_API_KEY —— 没有有效 Key 时业务层返回 NAVIGATION_DISABLED。
+    # 前端地图另需单独的 Web JSAPI Key(VITE_AMAP_JS_KEY),与这里的 Web 服务 Key 不同。
+    amap_navigation_enabled: bool = True
+
     # v0.3 Agent:工具循环上限(防止模型无限调工具)+ 单次请求注入的历史消息条数上限。
     # 数据库仍然保存全部消息,这两个值只影响单次请求的 token 成本(§17.5 / §33)。
     agent_max_tool_rounds: int = 5

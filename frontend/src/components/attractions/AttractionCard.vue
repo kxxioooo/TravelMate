@@ -78,7 +78,7 @@ const props = defineProps({
   attraction: { type: Object, required: true },
 })
 
-const emit = defineEmits(['open-detail'])
+const emit = defineEmits(['open-detail', 'navigate'])
 
 const { t, locale } = useI18n()
 
@@ -107,6 +107,11 @@ const tags = computed(() =>
 )
 
 /** 向上抛出详情意图,不直接请求 API。 */
+/** 用真实 poi_id 跳地图页,不让模型/前端编造终点坐标 */
+function navigate() {
+  emit('navigate', props.attraction)
+}
+
 function openDetail() {
   if (!props.attraction?.poi_id) {
     return

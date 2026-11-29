@@ -35,6 +35,7 @@ from app.services import (
     query_translation_service,
     weather_service,
 )
+from app.services import navigation_service
 from app.services.amap_client import AmapError
 from app.services.deepseek_client import DeepSeekError
 
@@ -44,6 +45,8 @@ TOOL_SEARCH_ATTRACTIONS = "search_attractions"
 TOOL_SEARCH_FOOD = "search_food"
 #: 任务书《RAG》§10.2:检索本地知识库 / 授权网页
 TOOL_SEARCH_TRAVEL_KNOWLEDGE = "search_travel_knowledge"
+#: 任务书《高德地图导航与路线规划》§5.1:真实路线规划
+TOOL_PLAN_NAVIGATION = "plan_navigation"
 
 #: 注册给模型的工具(原四个 + RAG 检索)
 AGENT_TOOL_NAMES = (
@@ -52,6 +55,7 @@ AGENT_TOOL_NAMES = (
     TOOL_SEARCH_ATTRACTIONS,
     TOOL_SEARCH_FOOD,
     TOOL_SEARCH_TRAVEL_KNOWLEDGE,
+    TOOL_PLAN_NAVIGATION,
 )
 
 #: 给 Agent 不需要一次返回几十条 POI(§29.3 / §29.4)
@@ -62,6 +66,14 @@ FOOD_PAGE_SIZE = 10
 ERROR_CITY_REQUIRED = "CITY_REQUIRED"
 ERROR_CITY_AMBIGUOUS = "CITY_AMBIGUOUS"
 ERROR_CITY_UNKNOWN = "CITY_UNKNOWN"
+
+#: 导航工具的稳定错误码(任务书《高德地图导航与路线规划》§5.1)
+ERROR_NAVIGATION_DISABLED = navigation_service.ERROR_NAVIGATION_DISABLED
+ERROR_PLACE_REQUIRED = navigation_service.ERROR_PLACE_REQUIRED
+ERROR_PLACE_NOT_FOUND = navigation_service.ERROR_PLACE_NOT_FOUND
+ERROR_PLACE_AMBIGUOUS = navigation_service.ERROR_PLACE_AMBIGUOUS
+ERROR_NAVIGATION_CITY_REQUIRED = navigation_service.ERROR_CITY_REQUIRED
+ERROR_NAVIGATION_UNAVAILABLE = navigation_service.ERROR_AMAP_UNAVAILABLE
 
 #: RAG 检索工具的稳定错误码(任务书《RAG》§10.2)
 ERROR_KNOWLEDGE_QUERY_INVALID = "KNOWLEDGE_QUERY_INVALID"
@@ -97,6 +109,14 @@ _TOOL_PARAMETERS: dict[str, tuple[str, ...]] = {
     TOOL_SEARCH_ATTRACTIONS: ("city_name", "keyword"),
     TOOL_SEARCH_FOOD: ("city_name", "keyword"),
     TOOL_SEARCH_TRAVEL_KNOWLEDGE: ("query", "city_name", "need_latest"),
+    TOOL_PLAN_NAVIGATION: (
+        "origin",
+        "destination",
+        "city_name",
+        "mode",
+        "origin_city",
+        "destination_city",
+    ),
 }
 
 #: 知识检索的参数约束(任务书 §10.2)
@@ -357,7 +377,109 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": TOOL_PLAN_NAVIGATION,
+                "description": (
+                    "根据用户确认的起终点和交通方式规划**真实**高德路线。"
+                    "返回真实距离、耗时、步骤和站内地图链接。"
+                    "地点不明确时让用户选择,绝不编造路程、时长或地图地址。"
+                    "用户没说出行方式时默认 walking。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "origin": {
+                            "type": "string",
+                            "description": "起点地点名称,如 杭州东站",
+                        },
+                        "destination": {
+                            "type": "string",
+                            "description": "终点地点名称,如 西湖",
+                        },
+                        "city_name": {
+                            "type": "string",
+                            "description": "可选:两端同城时的城市名;省略则用会话绑定的唯一城市",
+                        },
+                        "origin_city": {
+                            "type": "string",
+                            "description": "可选:跨城时起点城市",
+                        },
+                        "destination_city": {
+                            "type": "string",
+                            "description": "可选:跨城时终点城市",
+                        },
+                        "mode": {
+                            "type": "string",
+                            "enum": ["walking", "driving", "transit"],
+                            "description": "出行方式:步行 / 驾车 / 公交",
+                        },
+                    },
+                    "required": ["origin", "destination"],
+                    "additionalProperties": False,
+                },
+            },
+        },
     ]
+
+#: 导航工具的城市缺失文案(与其它工具区分:这里只是"软上下文"没给城市)
+NAVIGATION_CITY_REQUIRED_MESSAGE = "请说明城市,或先在会话里绑定一个城市再规划路线"
+
+
+async def plan_navigation_tool(
+    context: Mapping[str, Any],
+    origin: Optional[str] = None,
+    destination: Optional[str] = None,
+    city_name: Optional[str] = None,
+    mode: Optional[str] = None,
+    origin_city: Optional[str] = None,
+    destination_city: Optional[str] = None,
+) -> dict[str, Any]:
+    """规划真实高德路线(任务书《高德地图导航与路线规划》§5.1)。
+
+    城市规则:**本轮明确给的城市优先**(不限制在本地城市目录内,高德自己能查);
+    没给时才用会话绑定的唯一城市;多城市或没城市就要求用户确认,**绝不猜**。
+    """
+    if not navigation_service.navigation_enabled():
+        return _fail(
+            navigation_service.MESSAGES[navigation_service.ERROR_NAVIGATION_DISABLED],
+            error_code=ERROR_NAVIGATION_DISABLED,
+        )
+
+    origin_text = _clean_str(origin)
+    destination_text = _clean_str(destination)
+    if not origin_text or not destination_text:
+        return _fail(
+            navigation_service.MESSAGES[navigation_service.ERROR_PLACE_REQUIRED],
+            error_code=ERROR_PLACE_REQUIRED,
+        )
+
+    explicit_city = _clean_str(city_name)
+    if explicit_city:
+        city = explicit_city
+    else:
+        resolved, failure = _resolve_city_for_tool(context, None)
+        if failure is not None or resolved is None:
+            return _fail(
+                NAVIGATION_CITY_REQUIRED_MESSAGE,
+                error_code=ERROR_NAVIGATION_CITY_REQUIRED,
+                candidates=(failure or {}).get("candidates"),
+            )
+        city = resolved.city_name
+
+    cleaned_mode = (_clean_str(mode) or "walking").lower()
+    if cleaned_mode not in ("walking", "driving", "transit"):
+        cleaned_mode = "walking"
+
+    return await navigation_service.plan_agent_route(
+        origin_text,
+        destination_text,
+        city,
+        cleaned_mode,
+        origin_city=_clean_str(origin_city),
+        destination_city=_clean_str(destination_city),
+    )
 
 
 async def get_user_preferences_tool(context: Mapping[str, Any]) -> dict[str, Any]:
@@ -668,6 +790,8 @@ async def execute_tool(
             return await search_food_tool(context, **kwargs)
         if tool_name == TOOL_SEARCH_TRAVEL_KNOWLEDGE:
             return await search_travel_knowledge_tool(context, **kwargs)
+        if tool_name == TOOL_PLAN_NAVIGATION:
+            return await plan_navigation_tool(context, **kwargs)
     except Exception:  # noqa: BLE001 - 单个工具失败绝不能中断整轮工具循环
         return _fail(TOOL_FAILED_MESSAGE.format(name=tool_name))
 

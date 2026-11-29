@@ -8,7 +8,13 @@
     class="tm-chat-message"
     :class="message.role === 'user' ? 'tm-chat-message--user' : 'tm-chat-message--assistant'"
   >
-    <p class="tm-chat-message-bubble">{{ message.content }}</p>
+    <p class="tm-chat-message-bubble">{{ displayContent }}</p>
+
+    <!-- 任务书《高德地图导航与路线规划》§6.4:只渲染服务端追加的站内导航链接 -->
+    <NavigationChatLink
+      v-if="message.role === 'assistant'"
+      :content="message.content || ''"
+    />
 
     <!-- 任务书《RAG》§11.4:只对 assistant 且有真实来源时渲染引用 -->
     <RagCitationList
@@ -29,11 +35,13 @@
 </template>
 
 <script setup>
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import NavigationChatLink from '../navigation/NavigationChatLink.vue'
 import RagCitationList from './RagCitationList.vue'
 
-defineProps({
+const props = defineProps({
   message: { type: Object, required: true },
   //: 引用来源由容器(MessageList)取好传进来,本组件保持纯展示
   citations: { type: Array, default: () => [] },
@@ -42,6 +50,13 @@ defineProps({
 defineEmits(['retry'])
 
 const { t } = useI18n()
+
+/** 气泡正文去掉 `[TravelMateMap](...)` 标记,标记改由按钮呈现 */
+const displayContent = computed(() =>
+  String(props.message.content || '')
+    .replace(/\n?\[TravelMateMap\]\(\/navigation\?[^\s)]*\)/g, '')
+    .trimEnd(),
+)
 </script>
 
 <style scoped>

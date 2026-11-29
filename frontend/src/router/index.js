@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import HomeView from '../views/HomeView.vue'
 import LoginView from '../views/LoginView.vue'
+import NavigationView from '../views/NavigationView.vue'
 import OnboardingView from '../views/OnboardingView.vue'
 import RegisterView from '../views/RegisterView.vue'
 
@@ -15,6 +16,8 @@ export function createAppRouter() {
       { path: '/register', name: 'register', component: RegisterView, meta: { public: true } },
       { path: '/onboarding', name: 'onboarding', component: OnboardingView },
       { path: '/', name: 'home', component: HomeView },
+      // 任务书《高德地图导航与路线规划》§6:景点入口与 AI 对话入口共用这一页
+      { path: '/navigation', name: 'navigation', component: NavigationView },
       { path: '/:pathMatch(.*)*', redirect: { name: 'home' } },
     ],
     scrollBehavior: () => ({ top: 0 }),
