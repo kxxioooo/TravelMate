@@ -1,18 +1,18 @@
-# TravelMate AI — v0.3.2
+# TravelMate AI — v0.3.3
 
 **v0.1 骨架**:账户系统 + 用户偏好 + 基础 Web Shell + 本地城市搜索 + MySQL 持久化。
 **v0.2 城市旅游信息**:城市搜索历史 + 高德实时天气/穿衣建议 + 景点 + 美食 + 可拖动双栏布局。
 **v0.3 完整 AI Travel Agent**:DeepSeek Chat + 多 Conversation + 多城市 + 会话隔离 + Tool Calling + Agent Activity。
 **v0.3.1 中英双语国际化**:全站 `中文 / English` 切换 + 双语实体展示 + 英文搜索转中文查真实 POI + 翻译缓存。
 **v0.3.2 长期记忆 + RAG 知识增强**:跨会话历史共享 + 长期画像(双开关授权)+ 本地知识库(混合检索 + 引用来源)。
-**v0.3.3 进行中**:AI Agent 文档生成(Word / PowerPoint)+ 多智能体辩论(DeepSeek / 豆包 / Qwen)。
+**v0.3.3 进行中**:高德地图导航与路线规划 + 多智能体辩论(DeepSeek / 豆包 / Qwen)+ AI Agent 文档生成(Word / PowerPoint,渲染层已完成)。
 
-当前规模:**后端 127 个非空 `.py` + 前端 72 个源文件 + 19 个测试文件**,后端测试 **201 个 test 函数 → 220 个用例**(参数化后),
+当前规模:**后端 105 个非空 `.py` + 前端 75 个源文件 + 20 个测试文件**,后端测试 **235 个 test 函数 → 254 个用例**(参数化后),
 全部跑在内存 SQLite 上,不碰真实 MySQL、不消耗 DeepSeek / 高德 quota。
 
 ---
 
-## v0.3.2 新增能力
+## v0.3.2 / v0.3.3 新增能力
 
 ### 1. 跨会话记忆与长期画像(《长期画像与跨会话记忆》任务书)
 
@@ -91,18 +91,58 @@
 真实 DeepSeek + mock 豆包/Qwen:  completed=True, providers=[deepseek, doubao, qwen], 汇总答案结构完整
 ```
 
-> **当前状态(2026-11-22)**:千问**已实名认证并开通** —— `qwen-plus` / `qwen-flash` 返回 200 可用
-> (开通前同一请求是 `403 Unpurchased`),`.env` 已设 `QWEN_MODEL=qwen-plus`;
-> 豆包仍是 `404 ModelNotOpen`(需在方舟控制台「开通管理」开通模型并创建接入点)。
+> **当前状态(2026-11-29)**:三家都可用。
+> - 千问:已实名认证并开通,`qwen-plus` / `qwen-flash` 返回 200(`qwen-turbo` 仍 429,别用);
+> - 豆包:方舟控制台只开通了 `doubao-seed-2-1-lite-260915`(推理型,较慢);`pro` / `2-0` 系列仍 `ModelNotOpen`;
+> - DeepSeek:`deepseek-chat` + `deepseek-reasoner` 均可用。
 >
-> **真实两模型辩论已跑通**:`{doubao:1, qwen:3, deepseek:3}` 共 7 次真实调用、95 秒、1662 字答案,
-> 豆包只被调用 1 次即进入 10 分钟冷却。详见 [`docs/MULTI_AGENT_DEBATE_README.md`](docs/MULTI_AGENT_DEBATE_README.md)。
+> **真实辩论实测**:模式 A(只用千问)6 次请求 / 108.7 s / 2543 字;模式 B(三家)9 次请求 /
+> 161.5~180 s / 1618~1805 字。豆包 lite 是推理型模型,单阶段就要几十秒 —— 所以
+> 后端整体预算提到 300 s、前端聊天超时提到 300 s,否则"跑完的辩论会被丢弃"或前端误判超时。
+> 详见 [`docs/MULTI_AGENT_DEBATE_README.md`](docs/MULTI_AGENT_DEBATE_README.md) §3.0。
 
-### 7. 进行中:v0.3.3 AI Agent 文档生成
+### 7. 高德地图导航与路线规划(《高德地图导航与路线规划》任务书)
 
-《AI Agent 旅游攻略 Word / PowerPoint 生成模块》已开工:行程数据契约(`schemas/documents.py`)、
-文档模块契约(`services/documents/contracts.py`)、两张表 + 迁移(`0005_document_generation`)已完成;
-渲染器 / 生成编排 / 工具 / API / 前端卡片在后续版本补齐。
+**两个入口共用一套后端**:
+- 景点卡片/详情点「导航」→ 用真实 `poi_id` 进 `/navigation`,后端按 POI 查真实位置;
+- AI 对话问「从杭州东站到西湖怎么走」→ DeepSeek 调 `plan_navigation` → 服务端高德路线成功后
+  **由后端追加**站内地图链接 `[TravelMateMap](/navigation?...)`,前端渲染成按钮。
+
+| 能力 | 实现 |
+|---|---|
+| POI 检索 / 详情 | `GET /navigation/places`、`GET /navigation/places/{poi_id}`,不替用户选第一条 |
+| 逆地理编码 | `GET /navigation/reverse`(浏览器定位 GCJ-02 → 名称 / `citycode` / `adcode`) |
+| 路线规划 | `POST /navigation/route`,步行 `/v5/direction/walking`、驾车 `.../driving`(`strategy=32`)、公交 `.../transit/integrated`(强制两端真实 `citycode`) |
+| 地图绘制 | 前端高德 JS API 2.0(`@amap/amap-jsapi-loader`),只画**真实折线**,1 个点不画线 |
+| 官方跳转 | `build_amap_uri()` 生成 `https://uri.amap.com/navigation?…` |
+
+**红线(都已落地并有测试)**:经纬度顺序颠倒被拒;缺失指标一律 `null`(前端显示 `—`),绝不用
+`distance/速度` 估算耗时;**空路线结果受控失败**,绝不把两点直线当导航;地点不唯一返回候选
+(`PLACE_AMBIGUOUS`)而不是猜;公交缺 `citycode` 拒绝而不是传假值。
+
+**已用真实 Key 验证**(杭州东站 → 西湖):步行 9747 m / 7798 s(20 段)、驾车 8874 m / 1271 s(12 段)、
+公交 11319 m / 4370 s;浏览器实测 26/26 通过(含地图上真的画出 683 点折线),AI 对话端到端 10/10 通过。
+
+> **前端地图需要单独申请的 Web端(JS API)Key**,与后端 `AMAP_API_KEY` 不是同一个。
+> 安全密钥**只能**放在 `frontend/.env.development.local`(本地开发);
+> 生产必须按高德官方建议配 Nginx `/_AMapService` 反向代理,只暴露 `VITE_AMAP_JS_SERVICE_HOST`。
+
+### 8. 进行中:v0.3.3 AI Agent 文档生成
+
+《AI Agent 旅游攻略 Word / PowerPoint 生成模块》进度:
+
+**已完成**
+- Phase 1:行程数据契约 `schemas/documents.py`(Pydantic `ItineraryDraft`)、文档模块契约
+  `services/documents/contracts.py`(状态 / 错误码 / 安全文件名)、两张表 + 迁移 `0005_document_generation`;
+- Phase 2 渲染层(**34/34 项验证通过**):`template_registry.py`(模板白名单,程序式模板)、
+  `storage.py`(私有目录 / 原子落盘 / SHA256 / 路径穿越防护)、`word_renderer.py`(docx)、
+  `ppt_renderer.py`(pptx,16:9,活动过多自动分页)。真实生成并重新打开校验:Word 38 KB、
+  PPT 35 KB / 7 页;覆盖中文三日游、英文单日、日期未确定、10 活动分页;LibreOffice 渲染确认
+  排版(黑白标题、段落式活动表、无溢出)。
+
+**未完成**:`itinerary_extractor` / `itinerary_builder` / `facts_adapter`、repository 与
+`generation_service` / `download_service` / `cleanup_service`、`create_travel_docx` /
+`create_travel_pptx` 两个工具、`/api/v1/documents/*`、前端文档卡片,以及 pytest 用例。
 
 ---
 
@@ -269,6 +309,18 @@ npm run preview
 vite 开发服务器把 `/api` 与 `/health` 代理到 `http://127.0.0.1:8000`,
 所以浏览器眼里只有 5173 一个源,HttpOnly Cookie 能正常携带。
 
+**地图显示需要单独的前端 Key**(与后端 `AMAP_API_KEY` 不是同一个)。参考
+[`frontend/.env.example`](frontend/.env.example) 在 `frontend/.env.development.local` 里配置:
+
+```dotenv
+VITE_AMAP_JS_KEY=你的Web端(JS_API)Key
+VITE_AMAP_JS_SECURITY_CODE=你的安全密钥   # 仅限本地开发
+```
+
+没配 Key 时地图区域会显示明确提示,**距离/耗时/分段仍然来自真实高德接口**,不影响功能。
+生产环境不要用 `VITE_AMAP_JS_SECURITY_CODE`,改用 Nginx `/_AMapService` 代理并只配
+`VITE_AMAP_JS_SERVICE_HOST`。
+
 ---
 
 ## 4. 测试
@@ -277,10 +329,12 @@ vite 开发服务器把 `/api` 与 `/health` 代理到 `http://127.0.0.1:8000`,
 cd backend
 python -m pytest tests -q                  # 全部
 python -m pytest tests/test_rag_*.py -q     # 只跑 RAG
+python -m pytest tests/test_navigation_service.py -q   # 只跑导航(34 个)
 ```
 
-**220 个用例全部通过**,DeepSeek / 高德 / 联网搜索全部 mock 或关闭,不消耗真实 API quota。
+**254 个用例全部通过**,DeepSeek / 高德 / 联网搜索全部 mock 或关闭,不消耗真实 API quota。
 RAG 用例用临时 Milvus 文件 + `hash` 离线 embedding,不需要下载模型。
+导航用例全部 mock 高德,**不需要 Key、不发真实网络请求**。
 
 ---
 
@@ -344,6 +398,20 @@ Cookie: HttpOnly=true, SameSite=Lax, Secure=(APP_ENV=="production")
 > `/rag/admin/*` **刻意没有注册**:当前用户模型没有管理员角色,把"登录=管理员"当权限会越权,
 > 资料导入统一走服务器 CLI。
 
+### 6.5 导航与路线规划(v0.3.3)
+
+全部要求登录(复用原项目 HttpOnly Cookie);**不持久化任何路线或位置历史**。
+
+| Method | Path | 功能 |
+|---|---|---|
+| GET | `/navigation/places?query=&city=&limit=` | 真实 POI 候选(返回候选,不替用户选) |
+| GET | `/navigation/places/{poi_id}` | 按真实 POI ID 取位置(景点「导航」按钮走这里) |
+| GET | `/navigation/reverse?lng=&lat=` | 浏览器定位(GCJ-02)→ 名称 / `citycode` / `adcode` |
+| POST | `/navigation/route` | `{origin, destination, mode}` → 距离 / 耗时 / 分段 / 折线 / 官方 URI |
+
+错误码:422 = 格式 / 坐标 / 公交缺 `citycode`;404 = POI 不存在;409 = 地点有多个候选;
+502 = 高德超时 / 失败 / 无可用路线。**任何情况下都不返回假路线或估算耗时。**
+
 **国际化约定**:所有接口接受 `Accept-Language: zh-CN | en-US`(默认 `zh-CN`),
 `POST /conversations/{id}/messages` 还可显式传 body `locale`(优先级最高)。
 响应在保留原有中文字段的前提下**追加**双语字段与机器可读 code。
@@ -404,3 +472,4 @@ backend       migrations(Alembic) / scripts(CLI) / tests / app/data(城市目录
 | `backend/app/data/knowledge_sources/README_IMPORT.md` | 资料包自带说明(来源、许可、审核要求) |
 | [`docs/MULTI_AGENT_DEBATE_README.md`](docs/MULTI_AGENT_DEBATE_README.md) | 多智能体辩论模块说明(设计边界、provider 配置、成本、测试方案) |
 | [`docs/INTEGRATION_PATCH.md`](docs/INTEGRATION_PATCH.md) | 多智能体辩论的接入补丁说明(当前已由本仓库直接集成) |
+| [`docs/MULTI_AGENT_DEBATE_README.md`](docs/MULTI_AGENT_DEBATE_README.md) §3.0 | 三家 provider 的真实开通状态与实测耗时(模式 A 109 s / 模式 B 162 s) |
