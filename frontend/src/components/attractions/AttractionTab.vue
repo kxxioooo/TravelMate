@@ -166,16 +166,20 @@ function openAttractionDetail(poiId) {
   attractionStore.openDetail(poiId)
 }
 
-/** 景点 → 地图页:只传真实 poi_id,坐标由后端查高德,前端不猜 */
+/** 景点列表 → 导航页:仅传真实 POI ID 和城市字符串。 */
 function goToNavigation(attraction) {
-  if (!attraction?.poi_id) return
+  const poiId = String(attraction?.poi_id || '').trim()
+  if (!poiId) return
+
+  // city_name 便于高德地点检索;拿不到名称时 adcode 亦可用于高德 city 参数。
+  const city = String(props.city?.city_name || props.city?.adcode || '').trim()
+
   router.push({
     name: 'navigation',
     query: {
-      destination_poi: attraction.poi_id,
-      destination_name: attraction.name || '',
-      // 带上城市,否则地图页搜索起点时没有 city 可用
-      city: props.city || '',
+      destination_poi: poiId,
+      destination_name: String(attraction?.name || ''),
+      city,
       mode: 'walking',
     },
   })

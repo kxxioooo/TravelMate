@@ -160,17 +160,19 @@ async def generate_document_async(
 
 
 def generate_document(db: Session, request: GenerationRequest) -> DocumentGenerationOutcome:
-    """同步入口(工具/路由都走它)。"""
-    settings = get_settings()
+    """仅用于同步入口(脚本 / 无事件循环的调用者)。
+
+    async 路由和 Agent 工具必须调用 ``generate_document_async()``。
+    绝不能在已运行的事件循环里再新建 loop 绕过限制(Session 不是线程安全的)。
+    """
     try:
-        return asyncio.run(_generate(db, request, settings))
+        asyncio.get_running_loop()
     except RuntimeError:
-        # 已在事件循环里(例如 Agent 工具在 async 上下文调用)→ 用现成循环跑
-        loop = asyncio.new_event_loop()
-        try:
-            return loop.run_until_complete(_generate(db, request, settings))
-        finally:
-            loop.close()
+        return asyncio.run(generate_document_async(db, request))
+    raise RuntimeError(
+        "generate_document() cannot run inside an active event loop; "
+        "use await generate_document_async(db, request) instead"
+    )
 
 
 async def _generate(
@@ -321,7 +323,12 @@ def cleanup_expired_documents(db: Session, now: Optional[Any] = None) -> dict[st
     failed = 0
     for document in expired:
         try:
-            storage.delete_storage_object(settings.doc_storage_root, document.storage_key)
+            # delete_storage_object 返回 False 表示"路径异常或 IO 失败"(文件不存在是幂等成功),
+            # 此时**不能**把 DB 状态改成 expired,必须计入失败。
+            removed = storage.delete_storage_object(settings.doc_storage_root, document.storage_key)
+            if not removed:
+                failed += 1
+                continue
             repository.expire_document(db, document)
             deleted += 1
         except Exception:  # noqa: BLE001

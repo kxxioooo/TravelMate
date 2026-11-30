@@ -78,7 +78,7 @@ AI 聊天框四个用户级开关(跨会话历史 / 长期画像 / 联网搜索 
 | 能力 | 实现要点 |
 |---|---|
 | 入口 | 仍然是原 AI 对话框:用户提问 → 现有 Tool Loop 产出基线回答 → 辩论替换最终答复;**没有新增前端入口** |
-| 开关 | `MULTI_AGENT_DEBATE_ENABLED`,**默认关闭**;关闭时不发任何第三方请求 |
+| 开关 | 服务器 `MULTI_AGENT_DEBATE_ENABLED` **默认允许**,新用户**默认开启**,可在 AI 对话框手动关闭;服务端关闭或未配豆包/Qwen 时降级为普通 DeepSeek 对话 |
 | 参与方 | DeepSeek(复用现有 client)+ 豆包 + Qwen(OpenAI 兼容接口);**至少要有第二家**,只有 DeepSeek 时按原回答返回并记日志 |
 | 成本 | 1 轮完整链路 = 独立 2 + 互评 3 + 修订 3 + 汇总 1 = **最多 9 次**新增请求;轮数夹在 1~3 且每多一轮 +6 次 |
 | 失败隔离 | 单个 provider 失败只丢它自己并进入 **10 分钟冷却**(冷却期内零请求);互评全失败 → 返回原回答;汇总为空/异常 → 返回原回答(**绝不把空答案当成功**) |
@@ -147,6 +147,7 @@ AI 聊天框四个用户级开关(跨会话历史 / 长期画像 / 联网搜索 
 | 存储 | `documents/storage.py` | 私有目录、临时文件、原子移动、SHA256、路径穿越防护 |
 | 工具 | `agent_tools.py` | `create_travel_docx` / `create_travel_pptx`(只在 `DOCUMENT_EXPORT_ENABLED=true` 注册) |
 | API | `api/routes/documents.py` | 列表 / 详情 / 鉴权下载 / 删除 / Job 状态 |
+| 清理 | `scripts/cleanup_documents.py` | 过期文件定期清理 CLI(MySQL `GET_LOCK` 互斥,退出码 0/1/2) |
 | 前端 | `api/documents.js`、`GeneratedDocumentCard.vue` | blob 下载 + 真实元数据卡片 |
 
 **红线(都落进了用例)**:文件没生成成功绝不写 `ready`;DB 提交失败要删已落盘文件;
@@ -156,6 +157,14 @@ AI 聊天框四个用户级开关(跨会话历史 / 长期画像 / 联网搜索 
 **真实端到端实测(真实 DeepSeek + 真实文件)**:`18/18` 通过 —— Word 38.1 KB(39 段、含第 1/2 天、
 日期写「未确定」)、PPTX 34.8 KB(6 页);鉴权下载 `Content-Disposition: attachment`;
 非 owner 下载 404;刷新历史后卡片仍在。
+
+**过期清理**:`cleanup_expired_documents()` 已有,由 `scripts/cleanup_documents.py` 提供独立入口。
+生产用 crontab(每日 03:00)/ Windows 任务计划执行,不能放在请求线程或每个 FastAPI worker 的 startup:
+
+```bash
+cd backend
+.venv/bin/python scripts/cleanup_documents.py          # 0=成功 1=有失败 2=已有清理在跑
+```
 
 ### 9. AI 聊天框四个用户级开关(v0.3.5)
 
@@ -386,16 +395,24 @@ python -m pytest tests -q                  # 全部
 python -m pytest tests/test_rag_*.py -q     # 只跑 RAG
 python -m pytest tests/test_navigation_service.py -q   # 导航服务(34 个)
 python -m pytest tests/test_navigation_api.py -q       # 导航 API 鉴权/错误映射(8 个)
-python -m pytest tests/test_document_generation.py -q  # 文档编排 + 真文件(9 个)
+python -m pytest tests/test_document_generation.py -q  # 文档编排 + 真文件(10 个)
 python -m pytest tests/test_documents_api.py -q        # 文档 API 下载/权限(5 个)
 python -m pytest tests/test_assistant_settings.py -q   # 四个开关(13 个)
+python -m pytest tests/test_feature_toggles.py -q      # 开关执行点:关了就绝不外呼(4 个)
 python -m pytest tests/test_knowledge_10.py -q         # 10 篇资料一致性(3 个)
 ```
 
-**292 个用例全部通过**,DeepSeek / 高德 / 联网搜索全部 mock 或关闭,不消耗真实 API quota。
+**297 个用例全部通过**,DeepSeek / 高德 / 联网搜索全部 mock 或关闭,不消耗真实 API quota。
 RAG 用例用临时 Milvus 文件 + `hash` 离线 embedding,不需要下载模型。
 导航用例全部 mock 高德,**不需要 Key、不发真实网络请求**。
 文档用例 mock 大模型但**真实渲染文件**;`test_knowledge_10.py` 在 MySQL 不可达时 skip。
+
+**测试三层要分清(不要把 Mock 当线上验收)**:
+
+1. **离线单元/集成**(`pytest`)—— mock 高德/DeepSeek、内存 SQLite,验证逻辑与权限;
+2. **真文件渲染**(`documents_smoke_test.py`、`test_document_generation.py`)—— 不碰大模型,但真产出可打开的 docx/pptx;
+3. **真实第三方 API / 端到端**—— 需要真实 Key 与服务器:高德路线、DeepSeek 工具调用 + 下载、
+   `verify_knowledge_10.py --check`(加载 bge-m3)、四开关浏览器交互。**只有实际执行才标通过。**
 
 两个手工验收脚本(需要真实环境):
 

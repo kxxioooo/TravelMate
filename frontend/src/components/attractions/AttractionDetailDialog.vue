@@ -54,6 +54,13 @@
         </el-descriptions-item>
       </el-descriptions>
 
+      <!-- 详情页导航入口:只传真实 POI 信息,跳转由 CityWorkspace 负责 -->
+      <div class="tm-attraction-detail-actions">
+        <el-button type="primary" :disabled="!detail?.poi_id" @click="handleNavigate">
+          {{ t('navigation.nav_button') }}
+        </el-button>
+      </div>
+
       <!-- 后端即使返回 location,这里也绝不展示经纬度 -->
     </div>
   </el-dialog>
@@ -80,7 +87,7 @@ const props = defineProps({
   loading: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'navigate'])
 
 const { t, locale } = useI18n()
 
@@ -105,6 +112,13 @@ const tags = computed(() =>
 /** 关闭弹窗,把意图交给父级。 */
 function handleClose() {
   emit('close')
+}
+
+/** 详情弹窗只传真实 POI 信息,实际跳转由 CityWorkspace 负责。 */
+function handleNavigate() {
+  const poiId = String(props.detail?.poi_id || '').trim()
+  if (!poiId) return
+  emit('navigate', props.detail)
 }
 </script>
 
@@ -144,5 +158,11 @@ function handleClose() {
 
 .tm-attraction-detail-tag {
   margin-right: 6px;
+}
+
+.tm-attraction-detail-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 4px;
 }
 </style>

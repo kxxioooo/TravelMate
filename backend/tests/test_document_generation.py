@@ -268,3 +268,15 @@ def test_delete_removes_file(doc_env):
     storage.delete_storage_object(doc_env["settings"].doc_storage_root, document.storage_key)
     assert not path.exists()
     assert repository.get_owned_document(doc_env["db"], doc_env["user"].id, outcome.artifact.id) is None
+
+def test_sync_generate_rejects_running_event_loop():
+    """F09:同步入口在已运行事件循环内必须拒绝,而不是新建 loop 绕过。"""
+    import asyncio
+
+    from app.services.documents import generation_service
+
+    async def inside_loop():
+        with pytest.raises(RuntimeError, match="generate_document_async"):
+            generation_service.generate_document(None, None)
+
+    asyncio.run(inside_loop())

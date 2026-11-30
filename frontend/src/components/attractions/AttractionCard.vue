@@ -54,6 +54,14 @@
         <el-button class="tm-attraction-detail-btn" type="primary" plain @click="openDetail">
           {{ t('attraction.detail_button') }}
         </el-button>
+        <el-button
+          class="tm-attraction-nav-btn"
+          type="primary"
+          :disabled="!attraction?.poi_id"
+          @click="navigate"
+        >
+          {{ t('navigation.nav_button') }}
+        </el-button>
       </div>
     </div>
   </article>
@@ -207,6 +215,8 @@ function openDetail() {
 .tm-attraction-card-footer {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
   margin-top: auto;
 }
 </style>

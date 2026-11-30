@@ -54,6 +54,7 @@
       :detail="attractionStore.selectedDetail"
       :loading="attractionStore.isDetailLoading"
       @close="attractionStore.closeDetail()"
+      @navigate="handleDetailNavigate"
     />
 
     <RestaurantDetailDialog
@@ -67,6 +68,7 @@
 <script setup>
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 
 import { useAttractionStore } from '../../stores/attractions'
 import { useFoodStore } from '../../stores/food'
@@ -93,6 +95,7 @@ const props = defineProps({
 
 const attractionStore = useAttractionStore()
 const foodStore = useFoodStore()
+const router = useRouter()
 
 /** 城市内容区当前 Tab,默认景点(§1 第 9 条)。 */
 const activeTab = ref(ATTRACTIONS_TAB)
@@ -119,6 +122,25 @@ function handleAttractionSearch(keyword) {
 /** 美食搜索:交给美食 store,切换为餐厅结果模式。 */
 function handleFoodSearch(keyword) {
   foodStore.searchFoodRestaurants(props.city, keyword)
+}
+
+/** 景点详情 → 导航页;复用列表相同的路由查询参数协议。 */
+function handleDetailNavigate(detail) {
+  const poiId = String(detail?.poi_id || '').trim()
+  if (!poiId) return
+
+  const city = String(props.city?.city_name || props.city?.adcode || '').trim()
+  attractionStore.closeDetail()
+
+  router.push({
+    name: 'navigation',
+    query: {
+      destination_poi: poiId,
+      destination_name: String(detail?.name || ''),
+      city,
+      mode: 'walking',
+    },
+  })
 }
 
 /**
