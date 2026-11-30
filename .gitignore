@@ -66,3 +66,6 @@ logs/
 .pnpm-store/
 .pnpm-cache/
 pytest-cache-files-*/
+
+# 知识库核验脚本的报告输出(本地产物)
+backend/var/

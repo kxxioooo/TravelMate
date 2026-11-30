@@ -67,6 +67,9 @@
     <!-- §25.5 只显示真实发生的活动;发送中先显示"正在理解请求……" -->
     <AgentActivity v-show="chatStore.activities.length" :activities="chatStore.activities" />
 
+    <!-- 任务书 v0.3.5 §6.1:四个开关就在输入区上方,带悬浮说明 -->
+    <ChatFeatureControls v-if="hasActiveConversation" />
+
     <ChatInput
       :draft="chatStore.draftPrompt"
       :sending="chatStore.isSending"
