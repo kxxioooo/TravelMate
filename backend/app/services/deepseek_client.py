@@ -210,6 +210,139 @@ async def chat_completion(
     return dict(data)
 
 
+async def chat_completion_stream(
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    on_delta: Any,
+    tools: Optional[Sequence[Mapping[str, Any]]] = None,
+    response_format: Optional[Mapping[str, Any]] = None,
+    temperature: Optional[float] = None,
+) -> dict[str, Any]:
+    """流式调用 DeepSeek /chat/completions(`stream: true`)。
+
+    与 ``chat_completion`` 返回**同构**的响应 dict(``choices[0].message`` 含
+    ``content`` 与 ``tool_calls``),因此 ``_response_message`` / ``normalize_tool_calls``
+    无需改动。每段文本 delta 通过 ``await on_delta(text)`` 交给上层;
+    tool_calls delta 按 ``index`` 累积 id/name/arguments,直到流结束才组成完整结构,
+    绝不把半截 JSON 交给 dispatcher。
+
+    安全:日志只记异常类型,不含 Key / 完整 URL / 原始响应体。
+    """
+    settings = get_settings()
+    if not _is_api_key_configured(settings.deepseek_api_key):
+        raise DeepSeekConfigError(CONFIG_ERROR_MESSAGE)
+
+    request_body: dict[str, Any] = {
+        "model": settings.deepseek_model,
+        "messages": list(messages),
+        "stream": True,
+    }
+    if tools:
+        request_body["tools"] = list(tools)
+    if response_format is not None:
+        request_body["response_format"] = dict(response_format)
+    if temperature is not None:
+        request_body["temperature"] = temperature
+
+    headers = {
+        "Authorization": f"Bearer {settings.deepseek_api_key}",
+        "Content-Type": "application/json",
+    }
+
+    content_parts: list[str] = []
+    tool_calls: dict[int, dict[str, str]] = {}
+    finish_reason: Optional[str] = None
+
+    try:
+        async with httpx.AsyncClient(
+            base_url=settings.deepseek_base_url,
+            timeout=DEEPSEEK_TIMEOUT_SECONDS,
+            headers=headers,
+        ) as client:
+            async with client.stream(
+                "POST", CHAT_COMPLETIONS_PATH, json=request_body
+            ) as response:
+                response.raise_for_status()
+                async for raw_line in response.aiter_lines():
+                    if not raw_line:
+                        continue
+                    if raw_line.startswith(":"):  # SSE 心跳/注释
+                        continue
+                    line = raw_line
+                    if line.startswith("data:"):
+                        data = line[len("data:") :].strip()
+                    else:
+                        continue
+                    if not data or data == "[DONE]":
+                        continue
+                    try:
+                        chunk = json.loads(data)
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        logger.warning("deepseek stream returned invalid json")
+                        raise DeepSeekError(UNAVAILABLE_MESSAGE)
+                    if isinstance(chunk, Mapping) and chunk.get("error"):
+                        raise DeepSeekError(UNAVAILABLE_MESSAGE)
+                    choices = chunk.get("choices") if isinstance(chunk, Mapping) else None
+                    if not isinstance(choices, Sequence) or not choices:
+                        continue
+                    choice = choices[0]
+                    if not isinstance(choice, Mapping):
+                        continue
+                    if choice.get("finish_reason"):
+                        finish_reason = choice.get("finish_reason")
+                    delta = choice.get("delta")
+                    delta = delta if isinstance(delta, Mapping) else {}
+                    content = delta.get("content")
+                    if isinstance(content, str) and content:
+                        content_parts.append(content)
+                        if on_delta is not None:
+                            await on_delta(content)
+                    raw_tool_calls = delta.get("tool_calls")
+                    if isinstance(raw_tool_calls, (list, tuple)):
+                        for call in raw_tool_calls:
+                            if not isinstance(call, Mapping):
+                                continue
+                            index = int(call.get("index") or 0)
+                            entry = tool_calls.setdefault(
+                                index, {"id": "", "name": "", "arguments": ""}
+                            )
+                            if isinstance(call.get("id"), str):
+                                entry["id"] = call["id"]
+                            function = call.get("function")
+                            function = function if isinstance(function, Mapping) else {}
+                            if isinstance(function.get("name"), str):
+                                entry["name"] += function["name"]
+                            if isinstance(function.get("arguments"), str):
+                                entry["arguments"] += function["arguments"]
+    except httpx.HTTPError as exc:
+        logger.warning("deepseek stream failed: %s", type(exc).__name__)
+        raise DeepSeekError(UNAVAILABLE_MESSAGE) from exc
+
+    message_tool_calls = [
+        {
+            "id": entry["id"] or f"call_{index}",
+            "type": "function",
+            "function": {"name": entry["name"], "arguments": entry["arguments"]},
+        }
+        for index, entry in tool_calls.items()
+        if entry["name"]
+    ]
+
+    return {
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": finish_reason,
+                "message": {
+                    "role": "assistant",
+                    "content": "".join(content_parts),
+                    "tool_calls": message_tool_calls or None,
+                },
+            }
+        ]
+    }
+
+
 async def generate_json(system_prompt: str, user_prompt: str, temperature: float = JSON_TEMPERATURE) -> Any:
     """要求模型只输出一个 JSON 对象,并解析成 Python 数据(失败抛 DeepSeekDataError)。
 

@@ -10,7 +10,7 @@ AI Drawer 里的排序也永远稳定(排序键相同再用 id 兜底)。
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -50,6 +50,17 @@ class Conversation(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    # 记忆授权是**创建会话时的一次性不可变快照**(任务书《会话记忆授权》§2.1):
+    # - history_sharing_enabled:本会话是否允许召回该用户其他会话的相关历史;
+    # - profile_learning_enabled:本会话是否允许从本会话消息提取长期画像。
+    # 默认 false;创建后不允许修改(不提供任何更新 API)。
+    history_sharing_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
+    profile_learning_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
     )
 
     user: Mapped["User"] = relationship()

@@ -16,6 +16,8 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.documents import DocumentArtifact
+
 ChatRole = Literal["user", "assistant"]
 ActivityStatus = Literal["success", "error"]
 
@@ -84,6 +86,6 @@ class ChatSendResponse(BaseModel):
     user_message: ChatMessageResponse
     assistant_message: ChatMessageResponse
     activities: list[AgentActivityResponse] = Field(default_factory=list)
-    #: 任务书 v0.3.5 §4.7:本轮真实生成成功的文档附件(老客户端可忽略)
-    artifacts: list[Any] = Field(default_factory=list)
+    #: 任务书 v0.3.5 §4.7 / §5.5:本轮真实生成并成功绑定的文档附件
+    artifacts: list[DocumentArtifact] = Field(default_factory=list)
     citations: list[ChatCitationResponse] = Field(default_factory=list)

@@ -16,7 +16,7 @@ import json
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from sqlalchemy.orm import Session
 
@@ -46,6 +46,9 @@ ACTIVITY_TYPE_KNOWLEDGE = "knowledge"
 ACTIVITY_TYPE_NAVIGATION = "navigation"
 ACTIVITY_TYPE_DOCUMENT = "document"
 ACTIVITY_TYPE_ERROR = "error"
+#: 流式期间"工具正在执行"的占位 type/code(不含参数与密钥,§4.5)
+ACTIVITY_TYPE_TOOL = "tool"
+ACTIVITY_CODE_TOOL_RUNNING = "agent.tool_running"
 
 #: code 是前端本地化的唯一来源(契约 §4)
 ACTIVITY_CODE_PREFERENCES_READ = "agent.preferences_read"
@@ -418,13 +421,22 @@ class _MissingTolerant(dict):
 
 
 async def run_tool_loop(
-    messages: Sequence[Mapping[str, Any]], context: Mapping[str, Any]
+    messages: Sequence[Mapping[str, Any]],
+    context: Mapping[str, Any],
+    *,
+    on_delta: Optional[Callable[[str], Awaitable[None]]] = None,
+    on_activity: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Tool Calling 主循环(§33):返回 (最终文本, activities)。
 
     - 一轮返回多个 tool_calls 时全部执行、全部回灌;
     - 单个工具失败只让那一条 tool 消息变成受控错误说明,不中断整轮;
     - 超过 AGENT_MAX_TOOL_ROUNDS 仍不收敛 -> AgentError(受控错误,不写假消息)。
+
+    流式(任务书 §4.5):
+    - 传入 ``on_delta`` 后改用 ``chat_completion_stream``,最终回答的每段文本即时推送;
+      工具轮次 DeepSeek 只回 tool_calls、不含正文,因此不会把工具 JSON 当成 delta;
+    - 传入 ``on_activity`` 后在每次工具执行前后推送安全的 activity(无密钥/无完整参数)。
     """
     tools = agent_tools.build_tool_definitions()
     max_rounds = max(int(get_settings().agent_max_tool_rounds or 0), 1)
@@ -436,7 +448,12 @@ async def run_tool_loop(
     activities: list[dict[str, Any]] = []
 
     for _ in range(max_rounds):
-        response = await deepseek_client.chat_completion(working, tools)
+        if on_delta is not None:
+            response = await deepseek_client.chat_completion_stream(
+                working, tools=tools, on_delta=on_delta
+            )
+        else:
+            response = await deepseek_client.chat_completion(working, tools)
         message = _response_message(response)
         tool_calls = deepseek_client.normalize_tool_calls(response)
 
@@ -457,8 +474,20 @@ async def run_tool_loop(
 
         for tool_call in tool_calls:
             arguments = tool_call.get("arguments")
+            if on_activity is not None:
+                await on_activity(
+                    {
+                        "type": ACTIVITY_TYPE_TOOL,
+                        "status": "running",
+                        "code": ACTIVITY_CODE_TOOL_RUNNING,
+                        "tool_name": tool_call["name"],
+                    }
+                )
             result = await agent_tools.execute_tool(tool_call["name"], arguments, context)
-            activities.append(build_activity(tool_call["name"], arguments, result, locale))
+            activity = build_activity(tool_call["name"], arguments, result, locale)
+            activities.append(activity)
+            if on_activity is not None:
+                await on_activity(activity)
             # 导航:只暂存**服务端生成并验证过**的站内路径(模型无法伪造),
             # 供 handle_user_message 在最终回答里追加地图按钮。
             if tool_call["name"] == agent_tools.TOOL_PLAN_NAVIGATION and isinstance(result, dict):
@@ -614,34 +643,35 @@ async def handle_user_message(
         db, conversation.id, conversation_service.MESSAGE_ROLE_ASSISTANT, final_text
     )
 
-    # 7.5 文档附件:只绑定**本轮工具真实生成且 DB-ready** 的文档
+    # 7.5 文档附件:绑定失败必须显式记录、不得静默丢卡片(任务书 §5.4)。
+    # 真实文档保留为 ready 记录,仍可通过 GET /documents?conversation_id= 查到。
     document_artifacts: list[dict[str, Any]] = []
     if isinstance(context, dict) and context.get("_document_artifacts"):
-        try:
-            from app.services.documents import repository as document_repository
+        from app.services.documents import repository as document_repository
+        from app.services.documents.contracts import DOC_READY
 
-            for artifact in context["_document_artifacts"]:
-                document_id = str(artifact.get("id") or "")
-                if not document_id:
-                    continue
-                if document_repository.attach_document_to_assistant_message(
-                    db,
-                    user_id=current_user.id,
-                    document_id=document_id,
-                    message_id=assistant_message.id,
-                ):
-                    # 重新读一次,让响应里的 artifact 带上 assistant_message_id
-                    document = document_repository.get_owned_document(
-                        db, current_user.id, document_id
-                    )
-                    document_artifacts.append(
-                        document_repository.to_document_artifact(document)
-                        if document is not None
-                        else artifact
-                    )
-        except Exception:  # noqa: BLE001 - 绑定失败不影响回答本身
-            document_artifacts = []
-            logger.warning("attach documents to assistant message failed")
+        for artifact in context["_document_artifacts"]:
+            document_id = str(artifact.get("id") or "")
+            if not document_id:
+                continue
+            document = document_repository.get_owned_document(db, current_user.id, document_id)
+            if document is None or str(getattr(document, "status", "")) != DOC_READY:
+                logger.error(
+                    "document artifact binding failed: doc %s not owned/ready", document_id
+                )
+                continue
+            if not document_repository.attach_document_to_assistant_message(
+                db,
+                user_id=current_user.id,
+                document_id=document_id,
+                message_id=assistant_message.id,
+            ):
+                logger.error("document artifact binding failed for doc %s", document_id)
+                continue
+            refreshed = document_repository.get_owned_document(db, current_user.id, document_id)
+            document_artifacts.append(
+                document_repository.to_document_artifact(refreshed) if refreshed else artifact
+            )
 
     # 8. + 9.
     conversation.updated_at = _utcnow()
@@ -651,8 +681,8 @@ async def handle_user_message(
     # 9.2 引用持久化(独立短事务):供 ``GET /rag/citations/{message_id}`` 刷新历史时读取
     _persist_citations(db, assistant_message.id, citations)
 
-    # 9.5 记忆抽取:独立短事务,失败绝不影响回答(任务书 §6.3)
-    _learn_from_user_message(db, current_user.id, user_message.id, locale)
+    # 9.5 记忆抽取:独立短事务,失败绝不影响回答(任务书 §6.3);按会话授权快照执行
+    _learn_from_user_message(db, conversation, current_user.id, user_message.id, locale)
 
     # 10.
     return {
@@ -662,6 +692,221 @@ async def handle_user_message(
         "citations": citations,
         "artifacts": document_artifacts,
     }
+
+
+def _sse_event(event: str, data: Any) -> str:
+    """序列化一个 SSE 帧(以 ``\\n\\n`` 结尾,JSON 不转义中文)。"""
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+
+
+async def stream_conversation_message(
+    user_id: int,
+    conversation_id: int,
+    content: str,
+    locale: str = DEFAULT_LOCALE,
+    session_factory: Optional[Callable[[], Session]] = None,
+) -> AsyncIterator[str]:
+    """SSE 流式问答生成器(任务书 §4.3 / §4.6 / §4.7)。
+
+    与 ``handle_user_message`` 走同一套 building block,区别是:
+    - 用**独立 Session**(StreamingResponse 的 generator 在路由 Depends session
+      关闭之后才被消费,不能复用请求级 session);
+    - 后台任务边算边把事件写入 ``asyncio.Queue``,生成器即时 yield,最终回答的
+      文本 delta 因此能真正逐段到达浏览器;
+    - 工具执行前后推送安全的 ``event: activity``;
+    - 结束推送 ``event: completed``(真实 assistant message / activities /
+      citations / artifacts),失败推送 ``event: error``。
+
+    客户端中途断开时:不写伪造 assistant 消息;已保存的 user message 保留;
+    已生成但未绑定的文档保持 ready 状态,可由 ``GET /documents`` 追踪或清理。
+    """
+    from app.db.session import SessionLocal
+    from app.schemas.chat import ChatMessageResponse
+    from app.services import assistant_settings_service
+
+    queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+    done = asyncio.Event()
+
+    async def produce() -> None:
+        db = session_factory() if session_factory is not None else SessionLocal()
+        try:
+            settings = get_settings()
+            try:
+                feature_snapshot = assistant_settings_service.resolve_effective_features(
+                    db, user_id, settings
+                )
+            except Exception:  # noqa: BLE001
+                feature_snapshot = None
+
+            conversation = conversation_service.get_owned_conversation(db, user_id, conversation_id)
+            if conversation is None:
+                await queue.put(("error", {"code": "conversation.not_found", "message": "会话不存在"}))
+                return
+
+            is_first_user_message = not conversation_service.get_conversation_messages(
+                db, conversation.id, limit=1
+            )
+            user_message = conversation_service.append_message(
+                db, conversation.id, conversation_service.MESSAGE_ROLE_USER, content
+            )
+            if is_first_user_message:
+                conversation.title = conversation_service.build_conversation_title(content)
+            conversation.updated_at = _utcnow()
+
+            user_payload = ChatMessageResponse.model_validate(user_message).model_dump(mode="json")
+            await queue.put(("accepted", {"user_message": user_payload, "conversation_id": conversation.id}))
+            await queue.put(("status", {"phase": "thinking", "message": "正在思考"}))
+
+            earlier = conversation_service.get_recent_messages(
+                db,
+                conversation.id,
+                user_id=user_id,
+                limit=settings.agent_context_message_limit,
+                before_message_id=user_message.id,
+            )
+
+            context = build_agent_context(db, user_id, conversation, locale)
+            if isinstance(context, dict):
+                context["feature_snapshot"] = feature_snapshot
+            context_bundle = _build_context_bundle(db, user_id, conversation, content, earlier, locale)
+
+            rag_context, evidence_text, citation_map = await _prefetch_rag(
+                db,
+                user_id,
+                conversation,
+                content,
+                locale,
+                allow_web=bool(getattr(feature_snapshot, "web_effective", False)),
+            )
+
+            messages = build_model_messages(earlier, content, locale, context_bundle=context_bundle)
+            if evidence_text:
+                messages = _inject_evidence(messages, evidence_text)
+
+            async def on_delta(text: str) -> None:
+                await queue.put(("delta", {"text": text}))
+
+            async def on_activity(activity: dict[str, Any]) -> None:
+                await queue.put(("activity", activity))
+
+            try:
+                final_text, activities = await run_tool_loop(
+                    messages, context, on_delta=on_delta, on_activity=on_activity
+                )
+            except Exception as exc:  # noqa: BLE001
+                try:
+                    db.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+                logger.warning("stream tool loop failed: %s", type(exc).__name__)
+                await queue.put(("error", {"code": "agent.unavailable", "message": "AI 暂时不可用"}))
+                return
+
+            final_text = await _debate_answer(
+                settings=settings,
+                question=content,
+                baseline=final_text,
+                context=context,
+                evidence_text=evidence_text,
+                locale=locale,
+            )
+
+            citations: list[dict[str, Any]] = []
+            if citation_map is not None:
+                try:
+                    from app.services.rag import evidence_service
+
+                    final_text = evidence_service.strip_invalid_citations(final_text, citation_map)
+                    _used, _invalid, citations = _extract_citations(final_text, citation_map)
+                except Exception:  # noqa: BLE001
+                    citations = []
+
+            final_text = _append_navigation_link(final_text, context)
+
+            assistant_message = conversation_service.append_message(
+                db, conversation.id, conversation_service.MESSAGE_ROLE_ASSISTANT, final_text
+            )
+
+            document_artifacts: list[dict[str, Any]] = []
+            if isinstance(context, dict) and context.get("_document_artifacts"):
+                from app.services.documents import repository as document_repository
+                from app.services.documents.contracts import DOC_READY
+
+                for artifact in context["_document_artifacts"]:
+                    document_id = str(artifact.get("id") or "")
+                    if not document_id:
+                        continue
+                    document = document_repository.get_owned_document(db, user_id, document_id)
+                    if document is None or str(getattr(document, "status", "")) != DOC_READY:
+                        logger.error("document artifact binding failed: doc %s", document_id)
+                        continue
+                    if not document_repository.attach_document_to_assistant_message(
+                        db, user_id=user_id, document_id=document_id, message_id=assistant_message.id
+                    ):
+                        logger.error("document artifact binding failed for doc %s", document_id)
+                        continue
+                    refreshed = document_repository.get_owned_document(db, user_id, document_id)
+                    document_artifacts.append(
+                        document_repository.to_document_artifact(refreshed) if refreshed else artifact
+                    )
+
+            conversation.updated_at = _utcnow()
+            db.commit()
+            db.refresh(conversation)
+
+            _persist_citations(db, assistant_message.id, citations)
+            _learn_from_user_message(db, conversation, user_id, user_message.id, locale)
+
+            for artifact in document_artifacts:
+                await queue.put(("artifact", {"artifact": artifact}))
+
+            assistant_payload = ChatMessageResponse.model_validate(assistant_message).model_dump(
+                mode="json"
+            )
+            await queue.put(
+                (
+                    "completed",
+                    {
+                        "assistant_message": assistant_payload,
+                        "activities": activities,
+                        "citations": citations,
+                        "artifacts": document_artifacts,
+                    },
+                )
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("stream conversation failed")
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            await queue.put(("error", {"code": "agent.unavailable", "message": "AI 暂时不可用"}))
+        finally:
+            db.close()
+            done.set()
+
+    producer_task = asyncio.create_task(produce())
+
+    try:
+        while True:
+            if queue.empty() and done.is_set():
+                break
+            try:
+                kind, payload = await asyncio.wait_for(queue.get(), timeout=0.2)
+            except asyncio.TimeoutError:
+                if done.is_set() and queue.empty():
+                    break
+                continue
+            if kind == "__done__":
+                break
+            yield _sse_event(kind, payload)
+    finally:
+        if not producer_task.done():
+            producer_task.cancel()
+            try:
+                await producer_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
 
 
 #: 前端把这条站内链接渲染成"在 TravelMate 地图中查看"按钮
@@ -943,6 +1188,9 @@ def _build_context_bundle(
             question,
             recent,
             locale=locale,
+            # 会话创建时的不可变授权快照,是本会话记忆行为的最终判定(§2.8)
+            history_sharing_enabled=bool(getattr(conversation, "history_sharing_enabled", False)),
+            profile_learning_enabled=bool(getattr(conversation, "profile_learning_enabled", False)),
             related_history_limit=int(getattr(settings, "memory_history_top_k", 5) or 5),
             excerpt_chars=int(getattr(settings, "memory_history_excerpt_max_chars", 300) or 300),
             profile_chars=int(getattr(settings, "memory_profile_max_chars", 600) or 600),
@@ -954,9 +1202,17 @@ def _build_context_bundle(
         return None
 
 
-def _learn_from_user_message(db: Session, user_id: int, message_id: int, locale: str) -> None:
-    """回答完成后再抽取长期记忆;开关关闭或异常时静默跳过。"""
+def _learn_from_user_message(
+    db: Session, conversation: Conversation, user_id: int, message_id: int, locale: str
+) -> None:
+    """回答完成后再抽取长期记忆。
+
+    只按**当前会话**的画像学习授权执行:会话关闭学习则直接跳过;
+    历史会话即使后来别的会话开启了学习,也不能反向学习这条旧消息。
+    """
     if not bool(getattr(get_settings(), "memory_feature_enabled", True)):
+        return
+    if not bool(getattr(conversation, "profile_learning_enabled", False)):
         return
     try:
         from app.services.memory import extraction

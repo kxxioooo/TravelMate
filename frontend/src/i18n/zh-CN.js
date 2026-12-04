@@ -226,6 +226,9 @@ export default {
   },
 
   chat: {
+    sending_status: '正在发送…',
+    thinking_status: '正在思考…',
+    streaming_status: '正在生成…',
     title: 'AI Travel Agent',
     open_conversations: '打开会话列表',
     conversations_title: '会话列表',
@@ -260,6 +263,12 @@ export default {
   },
 
   conversation: {
+    memory_consent_title: '记忆与个性化授权',
+    history_sharing_label: '允许 AI 检索我在其他会话中的相关历史',
+    history_sharing_description: '开启后,AI 可在本会话中参考你其他对话里相关的内容;原始记录保持独立,可随时在记忆管理页查看。',
+    profile_learning_label: '允许系统从本会话消息中学习旅行偏好并更新画像',
+    profile_learning_description: '开启后,系统可从本会话提取稳定偏好、预算与习惯用于改进建议;你仍可在记忆管理页查看、编辑和删除。',
+
     drawer_title: '会话列表',
     close: '关闭会话列表',
     new_chat: '新建会话',

@@ -68,6 +68,9 @@ function normalizeConversation(item) {
     cities: normalizeCities(item.cities),
     created_at: item.created_at ?? null,
     updated_at: item.updated_at ?? null,
+    // 会话创建时的记忆授权快照(只读;以服务端返回为准,不从全局设置推断)
+    history_sharing_enabled: Boolean(item.history_sharing_enabled),
+    profile_learning_enabled: Boolean(item.profile_learning_enabled),
   }
 }
 
@@ -114,11 +117,11 @@ export const useConversationStore = defineStore('conversations', {
      * 允许 cities=[];新会话置顶并立即成为 active,同时清空聊天状态,
      * 保证新会话不会继承上一个会话的消息。
      */
-    async createNewConversation(cities = []) {
+    async createNewConversation(cities = [], memoryConsent = {}) {
       this.isLoading = true
 
       try {
-        const data = await createConversation(normalizeCities(cities))
+        const data = await createConversation(normalizeCities(cities), memoryConsent)
         const conversation = normalizeConversation(data)
 
         if (!conversation) {

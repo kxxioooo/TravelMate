@@ -59,9 +59,15 @@ class ConversationCityResponse(BaseModel):
 
 
 class ConversationCreateRequest(BaseModel):
-    """POST /conversations 的入参;`cities` 允许省略或为空数组。"""
+    """POST /conversations 的入参;`cities` 允许省略或为空数组。
+
+    `history_sharing_enabled` / `profile_learning_enabled` 是**创建时一次性
+    授权快照**,默认 false,创建后不可修改(没有对应 PATCH)。
+    """
 
     cities: list[ConversationCityInput] = Field(default_factory=list)
+    history_sharing_enabled: bool = False
+    profile_learning_enabled: bool = False
 
     @model_validator(mode="after")
     def _normalize(self) -> "ConversationCreateRequest":
@@ -94,6 +100,9 @@ class ConversationSummary(BaseModel):
     cities: list[ConversationCityResponse] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
+    # 创建时的记忆授权快照(只读,用于前端恢复选择状态)
+    history_sharing_enabled: bool = False
+    profile_learning_enabled: bool = False
 
 
 class ConversationDetail(ConversationSummary):

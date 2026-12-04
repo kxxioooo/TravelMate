@@ -9,7 +9,9 @@
     />
 
     <div class="tm-chat-input-actions">
-      <span class="tm-chat-input-hint">{{ t('chat.input_hint') }}</span>
+      <span class="tm-chat-input-hint">
+        {{ phaseText }}
+      </span>
       <el-button type="primary" class="tm-chat-send-btn" @click="submitMessage">
         {{ t('chat.send') }}
       </el-button>
@@ -18,13 +20,14 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps({
   /** 外部草稿(Recommended Prompt 或失败后回填的输入)。 */
   draft: { type: String, default: '' },
-  sending: { type: Boolean, default: false },
+  /** 发送阶段: idle | sending | thinking | streaming(任务书 §4.10)。 */
+  phase: { type: String, default: 'idle' },
 })
 
 const emit = defineEmits(['send'])
@@ -32,6 +35,19 @@ const emit = defineEmits(['send'])
 const { t } = useI18n()
 
 const text = ref('')
+
+const phaseText = computed(() => {
+  switch (props.phase) {
+    case 'sending':
+      return t('chat.sending_status')
+    case 'thinking':
+      return t('chat.thinking_status')
+    case 'streaming':
+      return t('chat.streaming_status')
+    default:
+      return t('chat.input_hint')
+  }
+})
 
 /**
  * §25.4 applyDraft():外部 draft 改变时同步输入框。
@@ -57,7 +73,7 @@ function handleKeydown(event) {
 function submitMessage() {
   const content = String(text.value ?? '').trim()
 
-  if (!content || props.sending) {
+  if (!content || props.phase !== 'idle') {
     return
   }
 

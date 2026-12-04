@@ -26,6 +26,37 @@
         @remove-city="toggleCity"
       />
 
+      <!-- 记忆与个性化授权:仅新建模式显示,创建后不可更改(任务书《会话记忆授权》§2.6) -->
+      <section v-if="!isEdit" class="tm-memory-consent">
+        <h4 class="tm-memory-consent-title">{{ t('conversation.memory_consent_title') }}</h4>
+        <label class="tm-memory-consent-item">
+          <input
+            v-model="historySharingEnabled"
+            type="checkbox"
+            class="tm-memory-consent-checkbox"
+          />
+          <span class="tm-memory-consent-text">
+            <span class="tm-memory-consent-label">{{ t('conversation.history_sharing_label') }}</span>
+            <span class="tm-memory-consent-description">
+              {{ t('conversation.history_sharing_description') }}
+            </span>
+          </span>
+        </label>
+        <label class="tm-memory-consent-item">
+          <input
+            v-model="profileLearningEnabled"
+            type="checkbox"
+            class="tm-memory-consent-checkbox"
+          />
+          <span class="tm-memory-consent-text">
+            <span class="tm-memory-consent-label">{{ t('conversation.profile_learning_label') }}</span>
+            <span class="tm-memory-consent-description">
+              {{ t('conversation.profile_learning_description') }}
+            </span>
+          </span>
+        </label>
+      </section>
+
       <footer class="tm-dialog-footer">
         <el-button class="tm-cancel-conversation-btn" @click="handleCancel">
           {{ t('conversation.cancel') }}
@@ -75,11 +106,15 @@ const dialogTitle = computed(() =>
 const keyword = ref('')
 const selectedCities = ref([])
 const isSubmitting = ref(false)
+const historySharingEnabled = ref(false)
+const profileLearningEnabled = ref(false)
 
-/** §20.4 重置表单:selectedCities = [] 且 keyword = ""。 */
+/** §20.4 重置表单:selectedCities = [] 且 keyword = "",两个授权默认关闭。 */
 function resetForm() {
   selectedCities.value = []
   keyword.value = ''
+  historySharingEnabled.value = false
+  profileLearningEnabled.value = false
 }
 
 /** §20.1 按 adcode 判重:已存在则移除,不存在则加入。 */
@@ -118,9 +153,13 @@ async function handleCreate() {
 
   try {
     // 编辑模式必须带上目标会话 ID:迟到/并发响应只作用于那一个会话。
+    // 新建模式把两个记忆授权快照一并传给 Store;编辑模式不改授权。
     const conversation = isEdit.value
       ? await conversationStore.updateCities(props.conversationId, cities)
-      : await conversationStore.createNewConversation(cities)
+      : await conversationStore.createNewConversation(cities, {
+          history_sharing_enabled: historySharingEnabled.value,
+          profile_learning_enabled: profileLearningEnabled.value,
+        })
 
     // 失败时保持弹窗打开,用户可以直接重试。
     if (!conversation) {
@@ -222,5 +261,51 @@ watch(
   display: flex;
   gap: 10px;
   justify-content: flex-end;
+}
+
+.tm-memory-consent {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--tm-page-bg);
+  border: 1px solid var(--tm-border);
+  border-radius: var(--tm-radius);
+}
+
+.tm-memory-consent-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tm-ink);
+}
+
+.tm-memory-consent-item {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  cursor: pointer;
+}
+
+.tm-memory-consent-checkbox {
+  margin-top: 3px;
+  cursor: pointer;
+}
+
+.tm-memory-consent-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tm-memory-consent-label {
+  font-size: 13px;
+  color: var(--tm-ink);
+}
+
+.tm-memory-consent-description {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--tm-muted);
 }
 </style>

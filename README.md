@@ -166,24 +166,32 @@ cd backend
 .venv/bin/python scripts/cleanup_documents.py          # 0=成功 1=有失败 2=已有清理在跑
 ```
 
-### 9. AI 聊天框四个用户级开关(v0.3.5)
+### 9. 记忆授权与聊天框用户级开关(v0.3.5+)
+
+**记忆授权(跨会话历史共享 / 长期画像学习)改为"创建会话时一次性选择,创建后不可更改"**(任务书《会话记忆授权》):
+
+- 新会话弹窗里两个复选框默认**关闭**;选择值写入 `conversations.history_sharing_enabled` /
+  `profile_learning_enabled`(迁移 `0007`),之后**没有修改 API**,城市仍可改但授权不可改;
+- Agent 执行时以**会话快照**为最终判定:history=false 不召回、profile=false 不学习,
+  用户级 `memory_settings` 不再能覆盖会话快照。
+
+**联网搜索 / 多智能体讨论仍保留在聊天框内,可随时开关**(`ChatFeatureControls.vue` 只显示这两个):
 
 | 开关 | 新用户默认 | 存在哪 |
 |---|---|---|
-| 跨会话历史共享 | **关** | 复用已有 `memory_settings.history_enabled`(不建第二套授权表) |
-| 长期画像学习 | **关** | 复用 `memory_settings.profile_learning_enabled` |
-| 联网搜索 | **关** | 新表 `assistant_settings.web_search_enabled` |
-| 多智能体讨论 | **开** | 新表 `assistant_settings.multi_agent_debate_enabled` |
+| 联网搜索 | **关** | `assistant_settings.web_search_enabled` |
+| 多智能体讨论 | **开** | `assistant_settings.multi_agent_debate_enabled` |
 
-- UI 在 `ChatInput` 上方(`ChatFeatureControls.vue`),每个开关都有 `el-tooltip` 悬浮说明;
-  首次加载显示**服务器真实值**,保存失败回滚并提示,不做假成功。
+- 每个开关都有 `el-tooltip` 悬浮说明;首次加载显示**服务器真实值**,保存失败回滚并提示。
 - 有效规则是**服务端能力 AND 用户选择**:
   `can_search_web = RAG_ENABLED && RAG_WEB_ENABLED && 搜索服务已配置 && 用户开启`;
   `can_run_debate = MULTI_AGENT_DEBATE_ENABLED && 用户开启 && 可用外部模型 ≥ 1`。
-- 执行点:知识工具的 `allow_web`、`_prefetch_rag(allow_web=)`、`_debate_answer()` 都读同一份
-  **请求级快照**,模型传 `need_latest=true` 也绕不过用户关闭状态;管理员关掉总开关时用户无法越权开启。
-- 用户打开联网但服务端没配搜索 Key 时:允许保存偏好,但响应里 `web_effective=false` +
-  `web_reason=provider_unconfigured`,界面显示「已保存偏好,当前不生效」。
+
+### 9.1 AI 回答流式输出(SSE)
+
+`POST /api/v1/conversations/{id}/messages/stream` 用 `text/event-stream` 逐段推送:
+`accepted → status(thinking) → delta* → (activity|artifact)* → completed`;失败发 `error`。
+前端用 `fetch + ReadableStream` 解析(非打字机动画),最终回答的每个 delta 即时追加到气泡。
 
 ### 10. 10 篇知识资料向量核验(v0.3.5)
 
@@ -402,7 +410,7 @@ python -m pytest tests/test_feature_toggles.py -q      # 开关执行点:关了�
 python -m pytest tests/test_knowledge_10.py -q         # 10 篇资料一致性(3 个)
 ```
 
-**297 个用例全部通过**,DeepSeek / 高德 / 联网搜索全部 mock 或关闭,不消耗真实 API quota。
+**309 个用例全部通过**,DeepSeek / 高德 / 联网搜索全部 mock 或关闭,不消耗真实 API quota。
 RAG 用例用临时 Milvus 文件 + `hash` 离线 embedding,不需要下载模型。
 导航用例全部 mock 高德,**不需要 Key、不发真实网络请求**。
 文档用例 mock 大模型但**真实渲染文件**;`test_knowledge_10.py` 在 MySQL 不可达时 skip。

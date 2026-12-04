@@ -224,6 +224,9 @@ export default {
   },
 
   chat: {
+    sending_status: 'Sending…',
+    thinking_status: 'Thinking…',
+    streaming_status: 'Generating…',
     title: 'AI Travel Agent',
     open_conversations: 'Open conversations',
     conversations_title: 'Conversations',
@@ -259,6 +262,12 @@ export default {
   },
 
   conversation: {
+    memory_consent_title: 'Memory & personalization consent',
+    history_sharing_label: 'Allow AI to recall relevant history from my other chats',
+    history_sharing_description: 'When on, AI may reference related content from your other conversations in this chat; original records stay separate and can be reviewed anytime.',
+    profile_learning_label: 'Allow the system to learn preferences from this chat and update my profile',
+    profile_learning_description: 'When on, the system may extract stable preferences, budget and habits to improve suggestions; you can still view, edit and delete them.',
+
     drawer_title: 'Conversations',
     close: 'Close conversations',
     new_chat: 'New Chat',

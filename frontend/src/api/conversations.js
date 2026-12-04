@@ -16,10 +16,15 @@ export function listConversations() {
  * §15.2 新建会话。
  *
  * cities 允许为空数组 —— 零城市会话做通用旅行咨询(§4)。
+ * memoryConsent 是创建时一次性授权快照,缺省 false。
  */
-export function createConversation(cities = []) {
+export function createConversation(cities = [], memoryConsent = {}) {
   return http
-    .post('/conversations', { cities: Array.isArray(cities) ? cities : [] })
+    .post('/conversations', {
+      cities: Array.isArray(cities) ? cities : [],
+      history_sharing_enabled: Boolean(memoryConsent.history_sharing_enabled),
+      profile_learning_enabled: Boolean(memoryConsent.profile_learning_enabled),
+    })
     .then((response) => response.data)
 }
 

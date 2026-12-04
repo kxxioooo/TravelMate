@@ -71,12 +71,25 @@ def _dedupe_city_pairs(cities: Optional[Iterable[Any]]) -> list[tuple[str, str]]
     return pairs
 
 
-def create_conversation(db: Session, user_id: int, cities: Optional[Iterable[Any]] = None) -> Conversation:
+def create_conversation(
+    db: Session,
+    user_id: int,
+    cities: Optional[Iterable[Any]] = None,
+    *,
+    history_sharing_enabled: bool = False,
+    profile_learning_enabled: bool = False,
+) -> Conversation:
     """创建会话主记录 + 0~N 条城市关联(§17.1)。
 
+    记忆授权是创建时一次性快照,缺省 False;之后不提供任何更新入口。
     事务一致性:任何一个 city insert 失败都整体 rollback,绝不留半个会话。
     """
-    conversation = Conversation(user_id=user_id, title=DEFAULT_CONVERSATION_TITLE)
+    conversation = Conversation(
+        user_id=user_id,
+        title=DEFAULT_CONVERSATION_TITLE,
+        history_sharing_enabled=bool(history_sharing_enabled),
+        profile_learning_enabled=bool(profile_learning_enabled),
+    )
     try:
         db.add(conversation)
         db.flush()  # 先拿到 conversation.id,城市行才有外键可用

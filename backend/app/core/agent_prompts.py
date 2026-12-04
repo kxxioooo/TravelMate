@@ -73,7 +73,8 @@ AGENT_SYSTEM_PROMPT_ZH = """你是 TravelMate 的旅行规划助手。
 26. 用户明确要"Word / 文档 / docx"时调用 `create_travel_docx`;要"PPT / 幻灯片"时调用 `create_travel_pptx`。
 27. 只在**本次会话已有城市与天数**时调用;缺城市或天数就先问用户，不要自己编一个行程。
 28. 文档里的日期、票价、开放时间一律不编;拿不准就留空并在回答里说明"需自行确认"。
-29. 工具成功后**不要**输出任何文件路径或下载链接,系统会自动在回复下方显示下载卡片;失败时如实说明原因。"""
+29. **只有工具返回 `ok=true` 且 `data.status=ready` 时,才能告诉用户文档已生成**;若工具失败(`ok=false`),如实说明失败原因或需要补充的信息,绝不声称"已生成"。
+30. 工具成功后**不要**输出任何文件路径或下载链接,附件卡片会自动出现在消息下方;更不要自行编造下载 URL。"""
 
 #: 英文 System Prompt:语言不同,事实红线与工具边界完全相同
 AGENT_SYSTEM_PROMPT_EN = """You are TravelMate's travel planning assistant.
@@ -167,7 +168,8 @@ About document export (tools `create_travel_docx` / `create_travel_pptx`):
 26. Call `create_travel_docx` when the user asks for a Word document, `create_travel_pptx` for slides.
 27. Only call them when this conversation already has a city and a day count; otherwise ask first.
 28. Never invent dates, ticket prices or opening hours inside the document.
-29. After a successful call, do not print any file path or download link; the UI shows the card."""
+29. Only say the document was generated when the tool returned `ok=true` and `data.status=ready`; otherwise state the failure reason, never claim success.
+30. After a successful call, do not print any file path or download link; the UI shows the card. Never invent a download URL."""
 
 #: 向后兼容 v0.3 的引用名(中文版)
 AGENT_SYSTEM_PROMPT = AGENT_SYSTEM_PROMPT_ZH

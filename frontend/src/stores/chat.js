@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 
 import { getDocuments } from '../api/documents'
-import { getMessages, sendMessage } from '../api/chat'
+import { getMessages, sendMessageStream } from '../api/chat'
 import { toErrorInfo } from '../api/http'
 import { getMessageCitations, getRagStatus } from '../api/rag'
 import { buildLocalUserMessage, normalizeActivities } from '../utils/chat'
@@ -78,6 +78,13 @@ export const useChatStore = defineStore('chat', {
     draftPrompt: '',
     isSending: false,
     error: null,
+    /**
+     * 流式阶段(任务书 §4.9 / §4.10):
+     * idle | sending | thinking | streaming
+     */
+    streamPhase: 'idle',
+    /** 当前流式请求的 AbortController;切换会话/取消时 abort。 */
+    streamAbortController: null,
     /**
      * 当前激活会话 ID(任务书 §3.4)。
      *
@@ -180,15 +187,13 @@ export const useChatStore = defineStore('chat', {
     },
 
     /**
-     * §24.2 发送一条用户消息,严格按 9 步走:
-     * trim -> isSending -> 插入本地临时 user message -> 显示"正在理解请求……"
-     * -> POST -> 用后端正式 user_message 替换临时项 -> append assistant_message
-     * -> activities = 后端 activities -> isSending=false。
+     * §24.2 发送一条用户消息(SSE 流式,任务书 §4.9)。
      *
-     * 失败时保留用户输入(失败气泡可重试),并且绝不伪造 assistant 消息。
+     * sending → thinking → streaming → idle;最终回答逐段追加到临时 assistant
+     * 气泡,`completed` 后用后端正式 assistant message 替换,保证引用/附件可关联。
+     * 失败保留用户输入(失败气泡可重试),绝不伪造 assistant 消息。
      */
     async sendUserMessage(conversationId, content) {
-      // 1. trim
       const text = String(content ?? '').trim()
       if (!text || this.isSending) {
         return null
@@ -199,7 +204,6 @@ export const useChatStore = defineStore('chat', {
         return null
       }
 
-      // 任务书 §3.4:只允许给当前激活会话发消息,避免消息落到别的会话
       if (this.activeConversationId !== null && this.activeConversationId !== conversationId) {
         return null
       }
@@ -207,99 +211,153 @@ export const useChatStore = defineStore('chat', {
       this.activeConversationId = conversationId
       const token = ++this.requestSeq
       this.error = null
-      // 2. isSending = true
       this.isSending = true
+      this.streamPhase = 'sending'
 
-      // 3. 先构造本地 user message 显示在 UI(重试时先移除同内容的失败项)
       this.messages = this.messages.filter((message) => !(message.failed && message.content === text))
       const localMessage = buildLocalUserMessage(text)
       this.messages = [...this.messages, localMessage]
-      /**
-       * 流标记:本函数之外只有 loadMessages() 会整体替换 messages
-       * (也就是切换会话),一旦发生,旧请求的结果就会被丢弃(§5.2)。
-       */
       let streamToken = this.messages
 
-      /**
-       * 迟到判定(任务书 §3.4):序号被更新、会话已切换、或 messages 被整体替换,
-       * 三者任一发生就说明这次响应已经过期,一律丢弃。
-       */
       const isStale = () =>
         token !== this.requestSeq ||
         this.activeConversationId !== conversationId ||
         this.messages !== streamToken
 
-      // 4. 显示真实的等待状态(不是伪造的工具调用,只是本地 UI 状态)
+      // 本地"正在理解请求"状态,直到收到第一个 delta 才换成正文
       this.activities = [{ type: 'agent', status: 'running', code: 'agent.thinking', params: null, text: '' }]
 
-      try {
-        // 5. POST backend
-        const data = await sendMessage(conversationId, text)
+      const controller = new AbortController()
+      this.streamAbortController = controller
 
-        if (isStale()) {
-          return null
-        }
+      let tempAssistantId = null
+      let streamError = null
 
-        // 6. 用后端正式 user_message 替换临时项
-        const officialUser =
-          normalizeMessage(data?.user_message, localMessage.id) ?? { ...localMessage, pending: false }
-        this.messages = this.messages.map((message) =>
-          message.id === localMessage.id ? { ...officialUser, pending: false, failed: false } : message,
-        )
-        streamToken = this.messages
-
-        // 7. append assistant_message(后端没给就不补,绝不伪造)
-        const assistantMessage = normalizeMessage(
-          data?.assistant_message,
-          `assistant-${Date.now()}`,
-        )
-        if (assistantMessage) {
-          this.messages = [...this.messages, assistantMessage]
+      const ensureAssistantBubble = () => {
+        if (isStale()) return null
+        if (!tempAssistantId) {
+          tempAssistantId = `assistant-${Date.now()}`
+          this.messages = [
+            ...this.messages,
+            { id: tempAssistantId, role: 'assistant', content: '', created_at: null, pending: true, failed: false },
+          ]
           streamToken = this.messages
+        }
+        return tempAssistantId
+      }
 
-          // 7.5 保存引用的**真实来源**;没有就存空数组,绝不拼凑
-          const citations = Array.isArray(data?.citations) ? data.citations : []
-          this.citationsByMessageId = {
-            ...this.citationsByMessageId,
-            [assistantMessage.id]: citations,
-          }
-
-          // 7.6 文档附件:只采信后端返回的 artifact 元数据
-          const artifacts = (Array.isArray(data?.artifacts) ? data.artifacts : [])
-            .map(normalizeArtifact)
-            .filter(Boolean)
-          if (artifacts.length) {
-            this.artifactsByMessageId = {
-              ...this.artifactsByMessageId,
-              [assistantMessage.id]: artifacts,
+      try {
+        await sendMessageStream(conversationId, text, {
+          signal: controller.signal,
+          onAccepted: (data) => {
+            if (isStale()) return
+            const officialUser =
+              normalizeMessage(data?.user_message, localMessage.id) ?? { ...localMessage, pending: false }
+            this.messages = this.messages.map((message) =>
+              message.id === localMessage.id
+                ? { ...officialUser, pending: false, failed: false }
+                : message,
+            )
+            streamToken = this.messages
+            this.streamPhase = 'thinking'
+          },
+          onStatus: (data) => {
+            if (isStale()) return
+            this.streamPhase = data?.phase === 'streaming' ? 'streaming' : 'thinking'
+          },
+          onDelta: (chunk) => {
+            if (isStale()) return
+            const id = ensureAssistantBubble()
+            if (!id) return
+            this.messages = this.messages.map((message) =>
+              message.id === id ? { ...message, content: message.content + chunk } : message,
+            )
+            streamToken = this.messages
+            this.streamPhase = 'streaming'
+          },
+          onActivity: (activity) => {
+            if (isStale() || !activity) return
+            // 流式期间只显示"正在执行工具"的占位,不展示参数/密钥
+            this.activities = normalizeActivities([activity]).length
+              ? normalizeActivities([activity])
+              : this.activities
+          },
+          onArtifact: () => {
+            // artifact 在 completed 里统一按 assistant message id 绑定
+          },
+          onCompleted: (data) => {
+            if (isStale()) return
+            const official = normalizeMessage(data?.assistant_message, tempAssistantId || `assistant-${Date.now()}`)
+            if (tempAssistantId) {
+              this.messages = this.messages.map((message) =>
+                message.id === tempAssistantId
+                  ? { ...(official || message), pending: false, failed: false }
+                  : message,
+              )
+            } else if (official) {
+              this.messages = [...this.messages, { ...official, pending: false }]
             }
-          }
-        }
+            streamToken = this.messages
 
-        // 8. activities = 后端真实 activities;空数组就什么都不显示
-        this.activities = normalizeActivities(data?.activities)
-
-        return data
+            const assistantId = official?.id ?? tempAssistantId
+            if (assistantId) {
+              this.citationsByMessageId = {
+                ...this.citationsByMessageId,
+                [assistantId]: Array.isArray(data?.citations) ? data.citations : [],
+              }
+              const artifacts = (Array.isArray(data?.artifacts) ? data.artifacts : [])
+                .map(normalizeArtifact)
+                .filter(Boolean)
+              if (artifacts.length) {
+                this.artifactsByMessageId = {
+                  ...this.artifactsByMessageId,
+                  [assistantId]: artifacts,
+                }
+              }
+            }
+            this.activities = normalizeActivities(data?.activities)
+            this.streamPhase = 'idle'
+          },
+          onError: (data) => {
+            streamError = data
+          },
+        })
       } catch (error) {
-        if (isStale()) {
-          return null
-        }
-
-        // 失败:保留用户输入(标记为失败,可点击重试),不写伪成功消息
-        this.error = toErrorInfo(error)
+        if (isStale()) return null
+        this.error =
+          error?.status
+            ? { status: error.status, errorCode: '', key: '', detail: streamError?.message || error.message }
+            : { status: 0, errorCode: '', key: 'error.network', detail: streamError?.message || '' }
         this.messages = this.messages.map((message) =>
           message.id === localMessage.id ? { ...message, pending: false, failed: true } : message,
         )
+        // 丢弃半截 assistant 气泡,绝不留下伪造成功回答
+        if (tempAssistantId) {
+          this.messages = this.messages.filter((message) => message.id !== tempAssistantId)
+        }
         streamToken = this.messages
         this.activities = []
-
+        this.streamPhase = 'idle'
         return null
       } finally {
-        // 9. isSending = false(若期间已切换会话,由 loadMessages 负责复位)
+        if (this.streamAbortController === controller) {
+          this.streamAbortController = null
+        }
         if (!isStale()) {
           this.isSending = false
+          if (this.streamPhase !== 'streaming') this.streamPhase = 'idle'
         }
       }
+    },
+
+    /** 取消当前流式请求(切换会话/组件卸载时调用,任务书 §4.9)。 */
+    cancelActiveStream() {
+      if (this.streamAbortController) {
+        this.streamAbortController.abort()
+        this.streamAbortController = null
+      }
+      this.isSending = false
+      this.streamPhase = 'idle'
     },
 
     /** §24.3 Recommended Prompt 点击后填入输入框(不发送)。 */
@@ -314,6 +372,11 @@ export const useChatStore = defineStore('chat', {
 
     /** §24.5 新建 / 切换 Conversation 时清空当前会话的聊天状态。 */
     clearChatState() {
+      // 取消在途流式请求,旧请求的迟到事件绝不落到新会话
+      if (this.streamAbortController) {
+        this.streamAbortController.abort()
+        this.streamAbortController = null
+      }
       // 序号自增 = 让所有在途请求立即失效(任务书 §3.4)
       this.requestSeq += 1
       this.artifactsByMessageId = {}
@@ -325,6 +388,7 @@ export const useChatStore = defineStore('chat', {
       this.artifactsByMessageId = {}
       this.error = null
       this.isSending = false
+      this.streamPhase = 'idle'
     },
 
     /**

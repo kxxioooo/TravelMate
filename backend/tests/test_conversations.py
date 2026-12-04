@@ -86,7 +86,11 @@ def test_list_only_current_users_conversations(create_test_app, client_fixture, 
 
     items = client_fixture.get(f"{API}/conversations").json()
     assert [item["id"] for item in items] == [first["id"], second["id"]]
-    assert all(set(item) == {"id", "title", "cities", "created_at", "updated_at"} for item in items)
+    assert all(
+        set(item)
+        == {"id", "title", "cities", "created_at", "updated_at", "history_sharing_enabled", "profile_learning_enabled"}
+        for item in items
+    )
 
 
 def test_get_other_users_conversation_denied(create_test_app, client_fixture, user_payload_fixture):

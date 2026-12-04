@@ -94,12 +94,20 @@ def build_context_bundle(
     *,
     locale: str = DEFAULT_LOCALE,
     settings: Optional[repository.SettingsSnapshot] = None,
+    history_sharing_enabled: bool = False,
+    profile_learning_enabled: bool = False,
     related_history_limit: int = DEFAULT_RELATED_HISTORY,
     excerpt_chars: int = DEFAULT_EXCERPT_CHARS,
     profile_chars: int = DEFAULT_PROFILE_CHARS,
     include_profile: bool = True,
 ) -> ContextBundle:
-    """装配本轮上下文。任何子步骤失败都只让对应部分为空,不抛错。"""
+    """装配本轮上下文。任何子步骤失败都只让对应部分为空,不抛错。
+
+    记忆授权以**会话创建时的不可变快照**为准:
+    - ``history_sharing_enabled=False`` 时**不调用**跨会话历史召回,结果为空;
+    - ``profile_learning_enabled=False`` 时**不读取/注入**画像摘要。
+    用户级 MemorySettings 只保留给旧数据兼容与来源排除,不能覆盖会话快照。
+    """
     snapshot = settings or repository.get_settings_snapshot(db, user_id)
 
     city_tags = _city_tag_payload(getattr(conversation, "cities", []) or [])
@@ -113,24 +121,25 @@ def build_context_bundle(
         recent.append({"role": role, "content": content})
 
     related: list[dict[str, Any]] = []
-    history_hits = retrieval.retrieve(
-        db,
-        user_id,
-        getattr(conversation, "id", None),
-        question,
-        recent_history=recent_history,
-        city_tags=city_tags,
-        settings_snapshot=snapshot,
-        top_k=related_history_limit,
-        excerpt_max_chars=excerpt_chars,
-    )
-    for hit in history_hits:
-        payload = hit.to_payload()
-        payload["excerpt"] = _trim_text(payload.get("excerpt"), excerpt_chars)
-        related.append(payload)
+    if history_sharing_enabled:
+        history_hits = retrieval.retrieve(
+            db,
+            user_id,
+            getattr(conversation, "id", None),
+            question,
+            recent_history=recent_history,
+            city_tags=city_tags,
+            settings_snapshot=snapshot,
+            top_k=related_history_limit,
+            excerpt_max_chars=excerpt_chars,
+        )
+        for hit in history_hits:
+            payload = hit.to_payload()
+            payload["excerpt"] = _trim_text(payload.get("excerpt"), excerpt_chars)
+            related.append(payload)
 
     profile_payload: Optional[dict[str, Any]] = None
-    if include_profile and snapshot.profile_learning_enabled:
+    if include_profile and profile_learning_enabled:
         context_profile = profile_service.get_profile_for_context(db, user_id, question)
         if context_profile is not None:
             profile_payload = context_profile.to_payload()

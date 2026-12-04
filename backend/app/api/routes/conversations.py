@@ -43,6 +43,8 @@ def _conversation_payload(conversation: Conversation) -> dict[str, Any]:
         "cities": cities,
         "created_at": conversation.created_at,
         "updated_at": conversation.updated_at,
+        "history_sharing_enabled": bool(getattr(conversation, "history_sharing_enabled", False)),
+        "profile_learning_enabled": bool(getattr(conversation, "profile_learning_enabled", False)),
     }
 
 
@@ -85,7 +87,13 @@ def create_conversation_endpoint(
     """新建会话:cities 允许为空(带 `{"cities": []}` 或干脆不带 body 都可以),
     标题先固定为"新对话",第一条消息后自动更新。"""
     cities = payload.cities if payload is not None else []
-    conversation = conversation_service.create_conversation(db, current_user.id, cities)
+    conversation = conversation_service.create_conversation(
+        db,
+        current_user.id,
+        cities,
+        history_sharing_enabled=payload.history_sharing_enabled if payload is not None else False,
+        profile_learning_enabled=payload.profile_learning_enabled if payload is not None else False,
+    )
     return _to_detail(conversation)
 
 

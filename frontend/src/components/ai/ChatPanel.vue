@@ -72,7 +72,7 @@
 
     <ChatInput
       :draft="chatStore.draftPrompt"
-      :sending="chatStore.isSending"
+      :phase="chatStore.streamPhase"
       @send="handleSend"
     />
 
