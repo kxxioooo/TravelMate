@@ -518,6 +518,63 @@ async def run_tool_loop(
     raise AgentError(MAX_TOOL_ROUNDS_MESSAGE)
 
 
+def _attach_ready_documents_or_raise(
+    db: Session,
+    *,
+    user_id: int,
+    conversation_id: int,
+    assistant_message_id: int,
+    artifacts: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """在调用者事务中绑定本轮已生成文档;任一失败则 raise,不在此处 commit。
+
+    只认 ``status=ready``、归属当前用户且属于当前会话的文档;还要真实文件存在。
+    """
+    from app.services.documents import generation_service
+    from app.services.documents import repository as document_repository
+
+    output: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in artifacts:
+        document_id = str(raw.get("id") or "")
+        if not document_id or document_id in seen:
+            continue
+        seen.add(document_id)
+        document = document_repository.get_owned_document(db, user_id, document_id)
+        if (
+            document is None
+            or int(getattr(document, "conversation_id", 0)) != int(conversation_id)
+            or str(getattr(document, "status", "")) != "ready"
+        ):
+            raise RuntimeError("document metadata mismatch")
+        # 真实文件必须存在且可下载(校验通过即说明磁盘上有文件)
+        generation_service.resolve_download_path(document)
+        ok = document_repository.attach_document_to_assistant_message(
+            db,
+            user_id=user_id,
+            document_id=document_id,
+            message_id=assistant_message_id,
+        )
+        if not ok:
+            raise RuntimeError("document assistant binding failed")
+        output.append(document_repository.to_document_artifact(document))
+    return output
+
+
+def _document_generation_state(context: Mapping[str, Any], activities: Sequence[Any]) -> str:
+    """返回 none / ready / failed(任务书 §3.5)。"""
+    raw = context.get("_document_artifacts") if isinstance(context, Mapping) else []
+    ready = [
+        x
+        for x in raw
+        if isinstance(x, Mapping) and x.get("id") and x.get("status") == "ready"
+    ]
+    attempted = any(
+        isinstance(a, Mapping) and a.get("type") == ACTIVITY_TYPE_DOCUMENT for a in activities
+    )
+    return "ready" if ready else "failed" if attempted else "none"
+
+
 async def handle_user_message(
     db: Session,
     current_user: User,
@@ -585,6 +642,8 @@ async def handle_user_message(
     # 把开关快照注入 context:知识工具与辩论层都读它,模型无法绕过
     if isinstance(context, dict):
         context["feature_snapshot"] = feature_snapshot
+        # 文档幂等键依据:本轮已保存 user message 的数据库 ID(后端可信,模型无法覆盖)
+        context["request_message_id"] = int(user_message.id)
     context_bundle = _build_context_bundle(db, current_user.id, conversation, content, earlier, locale)
 
     # 5.5 预取 RAG 证据(任务书《RAG》§10.1)。
@@ -643,35 +702,36 @@ async def handle_user_message(
         db, conversation.id, conversation_service.MESSAGE_ROLE_ASSISTANT, final_text
     )
 
-    # 7.5 文档附件:绑定失败必须显式记录、不得静默丢卡片(任务书 §5.4)。
-    # 真实文档保留为 ready 记录,仍可通过 GET /documents?conversation_id= 查到。
+    # 7.5 文档附件:绑定与纠正最终文案必须在同一事务(任务书 §3.3 / §3.4)。
+    raw_artifacts = context.get("_document_artifacts", []) if isinstance(context, dict) else []
     document_artifacts: list[dict[str, Any]] = []
-    if isinstance(context, dict) and context.get("_document_artifacts"):
-        from app.services.documents import repository as document_repository
-        from app.services.documents.contracts import DOC_READY
-
-        for artifact in context["_document_artifacts"]:
-            document_id = str(artifact.get("id") or "")
-            if not document_id:
-                continue
-            document = document_repository.get_owned_document(db, current_user.id, document_id)
-            if document is None or str(getattr(document, "status", "")) != DOC_READY:
-                logger.error(
-                    "document artifact binding failed: doc %s not owned/ready", document_id
-                )
-                continue
-            if not document_repository.attach_document_to_assistant_message(
+    if raw_artifacts:
+        try:
+            document_artifacts = _attach_ready_documents_or_raise(
                 db,
                 user_id=current_user.id,
-                document_id=document_id,
-                message_id=assistant_message.id,
-            ):
-                logger.error("document artifact binding failed for doc %s", document_id)
-                continue
-            refreshed = document_repository.get_owned_document(db, current_user.id, document_id)
-            document_artifacts.append(
-                document_repository.to_document_artifact(refreshed) if refreshed else artifact
+                conversation_id=conversation.id,
+                assistant_message_id=assistant_message.id,
+                artifacts=raw_artifacts,
             )
+            db.commit()
+        except Exception:  # noqa: BLE001
+            logger.exception("document attachment binding failed")
+            db.rollback()
+            document_artifacts = []
+            # assistant_message 已被 append_message() 提交,必须从 DB 再取后纠正文案
+            from app.models.message import Message
+
+            persisted = db.get(Message, assistant_message.id)
+            if persisted is not None:
+                persisted.content = (
+                    "文档生成或附件关联未能完成,请稍后重试;"
+                    "若文件已经生成,请通过文档列表检查。"
+                )
+                db.commit()
+                final_text = persisted.content
+            else:
+                final_text = "文档生成未完成。"
 
     # 8. + 9.
     conversation.updated_at = _utcnow()
@@ -768,6 +828,7 @@ async def stream_conversation_message(
             context = build_agent_context(db, user_id, conversation, locale)
             if isinstance(context, dict):
                 context["feature_snapshot"] = feature_snapshot
+                context["request_message_id"] = int(user_message.id)
             context_bundle = _build_context_bundle(db, user_id, conversation, content, earlier, locale)
 
             rag_context, evidence_text, citation_map = await _prefetch_rag(
@@ -827,28 +888,31 @@ async def stream_conversation_message(
                 db, conversation.id, conversation_service.MESSAGE_ROLE_ASSISTANT, final_text
             )
 
+            raw_artifacts = context.get("_document_artifacts", []) if isinstance(context, dict) else []
             document_artifacts: list[dict[str, Any]] = []
-            if isinstance(context, dict) and context.get("_document_artifacts"):
-                from app.services.documents import repository as document_repository
-                from app.services.documents.contracts import DOC_READY
-
-                for artifact in context["_document_artifacts"]:
-                    document_id = str(artifact.get("id") or "")
-                    if not document_id:
-                        continue
-                    document = document_repository.get_owned_document(db, user_id, document_id)
-                    if document is None or str(getattr(document, "status", "")) != DOC_READY:
-                        logger.error("document artifact binding failed: doc %s", document_id)
-                        continue
-                    if not document_repository.attach_document_to_assistant_message(
-                        db, user_id=user_id, document_id=document_id, message_id=assistant_message.id
-                    ):
-                        logger.error("document artifact binding failed for doc %s", document_id)
-                        continue
-                    refreshed = document_repository.get_owned_document(db, user_id, document_id)
-                    document_artifacts.append(
-                        document_repository.to_document_artifact(refreshed) if refreshed else artifact
+            if raw_artifacts:
+                try:
+                    document_artifacts = _attach_ready_documents_or_raise(
+                        db,
+                        user_id=user_id,
+                        conversation_id=conversation.id,
+                        assistant_message_id=assistant_message.id,
+                        artifacts=raw_artifacts,
                     )
+                    db.commit()
+                except Exception:  # noqa: BLE001
+                    logger.exception("document attachment binding failed")
+                    db.rollback()
+                    document_artifacts = []
+                    from app.models.message import Message
+
+                    persisted = db.get(Message, assistant_message.id)
+                    if persisted is not None:
+                        persisted.content = (
+                            "文档生成或附件关联未能完成,请稍后重试;"
+                            "若文件已经生成,请通过文档列表检查。"
+                        )
+                        db.commit()
 
             conversation.updated_at = _utcnow()
             db.commit()

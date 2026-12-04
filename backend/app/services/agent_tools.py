@@ -19,6 +19,7 @@ v0.3.1(契约 §8):工具的**名称与参数名不变**;英文 locale 下补 bi
 英文搜索关键词先解析成中文再查高德。
 """
 
+import logging
 from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 
@@ -41,6 +42,8 @@ from app.services.documents import generation_service
 from app.services.documents.contracts import DocumentError, GenerationRequest, build_safe_tool_result
 from app.services.amap_client import AmapError
 from app.services.deepseek_client import DeepSeekError
+
+logger = logging.getLogger(__name__)
 
 TOOL_GET_USER_PREFERENCES = "get_user_preferences"
 TOOL_GET_WEATHER = "get_weather"
@@ -501,13 +504,22 @@ def build_document_tool_definition(doc_format: str) -> dict[str, Any]:
 
 
 def _document_idempotency_key(context: Mapping[str, Any], doc_format: str, description: str) -> str:
-    """同一轮同一格式同一描述只生成一次(防模型重复调用重复计费)。"""
+    """同一用户消息 + 格式 + 任务描述幂等;不同轮次绝不复用旧文件(任务书 §2.3)。
+
+    ``request_message_id`` 由后端可信上下文注入(不允许模型 Tool 参数覆盖),
+    缺省/非法时抛 ``DocumentError``,禁止退回旧的跨消息幂等规则。
+    """
     import hashlib
+
+    message_id = context.get("request_message_id")
+    if type(message_id) is not int or message_id <= 0:
+        raise DocumentError(ERROR_DOCUMENT_FAILED, "当前消息标识缺失,无法安全生成文档")
 
     seed = "|".join(
         [
             str(context.get("user_id") or ""),
             str(context.get("conversation_id") or ""),
+            str(message_id),
             doc_format,
             (description or "").strip()[:200],
         ]
@@ -535,21 +547,27 @@ async def _create_document_tool(
     if db is None or user_id is None or conversation_id is None:
         return _fail(DOCUMENT_FAILED_MESSAGE, error_code=ERROR_DOCUMENT_FAILED)
 
-    request = GenerationRequest(
-        user_id=int(user_id),
-        conversation_id=int(conversation_id),
-        request_text=description,
-        doc_format=doc_format,  # type: ignore[arg-type]
-        locale=_context_locale(context),
-        template_id=_clean_str(template_id),
-        idempotency_key=_document_idempotency_key(context, doc_format, description),
-    )
-
     try:
+        message_id = context.get("request_message_id")
+        if type(message_id) is not int or message_id <= 0:
+            return _fail("当前消息标识缺失,无法安全生成文档", error_code=ERROR_DOCUMENT_FAILED)
+
+        key = _document_idempotency_key(context, doc_format, description)
+        request = GenerationRequest(
+            user_id=int(user_id),
+            conversation_id=int(conversation_id),
+            request_text=description,
+            doc_format=doc_format,  # type: ignore[arg-type]
+            locale=_context_locale(context),
+            template_id=_clean_str(template_id),
+            request_message_id=message_id,
+            idempotency_key=key,
+        )
         outcome = await generation_service.generate_document_async(db, request)
     except DocumentError as exc:
         return _fail(exc.message, error_code=exc.code)
     except Exception:  # noqa: BLE001 - 文档失败不能中断整轮工具循环
+        logger.exception("document tool execution failed")
         return _fail(DOCUMENT_FAILED_MESSAGE, error_code=ERROR_DOCUMENT_FAILED)
 
     artifact = outcome.artifact

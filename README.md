@@ -410,7 +410,7 @@ python -m pytest tests/test_feature_toggles.py -q      # 开关执行点:关了�
 python -m pytest tests/test_knowledge_10.py -q         # 10 篇资料一致性(3 个)
 ```
 
-**309 个用例全部通过**,DeepSeek / 高德 / 联网搜索全部 mock 或关闭,不消耗真实 API quota。
+**316 个用例全部通过**,DeepSeek / 高德 / 联网搜索全部 mock 或关闭,不消耗真实 API quota。
 RAG 用例用临时 Milvus 文件 + `hash` 离线 embedding,不需要下载模型。
 导航用例全部 mock 高德,**不需要 Key、不发真实网络请求**。
 文档用例 mock 大模型但**真实渲染文件**;`test_knowledge_10.py` 在 MySQL 不可达时 skip。

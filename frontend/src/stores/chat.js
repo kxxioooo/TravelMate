@@ -121,16 +121,22 @@ export const useChatStore = defineStore('chat', {
      */
     /**
      * 历史文档:按 assistant_message_id 分组,防止刷新后卡片消失。
+     * 带目标会话与请求代次检查,防止旧会话的迟到列表结果串入新状态(任务书 §4.2)。
      */
-    async loadConversationDocuments(conversationId) {
+    async loadConversationDocuments(conversationId, expectedSeq = this.requestSeq) {
       if (!conversationId) return {}
       const list = await getDocuments(conversationId)
+      if (this.activeConversationId !== conversationId || this.requestSeq !== expectedSeq) {
+        return {}
+      }
       const grouped = {}
       for (const raw of Array.isArray(list) ? list : []) {
         const artifact = normalizeArtifact(raw)
-        if (!artifact || !artifact.message_id) continue
+        if (!artifact || artifact.status !== 'ready' || !artifact.message_id) continue
         const key = artifact.message_id
-        grouped[key] = [...(grouped[key] || []), artifact]
+        const items = grouped[key] || []
+        if (!items.some((item) => item.id === artifact.id)) items.push(artifact)
+        grouped[key] = items
       }
       // 只覆盖本次会话,避免清掉别的会话(实际上切会话已清空)
       this.artifactsByMessageId = { ...this.artifactsByMessageId, ...grouped }
@@ -172,8 +178,8 @@ export const useChatStore = defineStore('chat', {
         this.messages = (Array.isArray(data) ? data : [])
           .map((item, index) => normalizeMessage(item, `message-${index}`))
           .filter(Boolean)
-        // 刷新历史后重建附件卡片(防止刷新丢卡片)
-        this.loadConversationDocuments(conversationId).catch(() => {})
+        // 刷新历史后重建附件卡片(防止刷新丢卡片),带当次代次防竞态
+        this.loadConversationDocuments(conversationId, token).catch(() => {})
         return this.messages
       } catch (error) {
         if (token !== this.requestSeq || this.activeConversationId !== conversationId) {
@@ -307,7 +313,8 @@ export const useChatStore = defineStore('chat', {
               }
               const artifacts = (Array.isArray(data?.artifacts) ? data.artifacts : [])
                 .map(normalizeArtifact)
-                .filter(Boolean)
+                .filter((artifact) => artifact && artifact.status === 'ready')
+                .filter((artifact, index, all) => all.findIndex((item) => item.id === artifact.id) === index)
               if (artifacts.length) {
                 this.artifactsByMessageId = {
                   ...this.artifactsByMessageId,

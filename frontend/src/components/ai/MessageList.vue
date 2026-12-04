@@ -10,6 +10,7 @@
       :key="message.id"
       :message="message"
       :citations="citationsFor(message)"
+      :artifacts="artifactsFor(message)"
       @retry="$emit('retry', $event.content)"
     />
   </div>
