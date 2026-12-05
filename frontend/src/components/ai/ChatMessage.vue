@@ -29,7 +29,15 @@
       :citations="citations"
     />
 
-    <p v-if="message.pending" class="tm-chat-message-state">{{ t('chat.pending') }}</p>
+    <p v-if="message.pending && message.role === 'user'" class="tm-chat-message-state">
+      {{ t('chat.sending_status') }}
+    </p>
+    <p
+      v-else-if="message.pending && message.role === 'assistant' && !message.content"
+      class="tm-chat-message-state"
+    >
+      {{ t('chat.thinking_status') }}
+    </p>
     <button
       v-else-if="message.failed"
       type="button"

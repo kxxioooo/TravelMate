@@ -1,5 +1,5 @@
 <template>
-  <div ref="listRef" class="tm-message-list">
+  <div ref="listRef" class="tm-message-list" @scroll="onScroll">
     <p v-if="!messages.length" class="tm-message-list-empty">
       {{ t('chat.no_messages') }}
     </p>
@@ -13,6 +13,13 @@
       :artifacts="artifactsFor(message)"
       @retry="$emit('retry', $event.content)"
     />
+
+    <!-- 活动列表作为消息滚动区内的普通内容,不再独立挤压正文 -->
+    <AgentActivity
+      v-if="activities.length"
+      :activities="activities"
+      :processing="processing"
+    />
   </div>
 </template>
 
@@ -21,10 +28,13 @@ import { nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { useChatStore } from '../../stores/chat'
+import AgentActivity from './AgentActivity.vue'
 import ChatMessage from './ChatMessage.vue'
 
 const props = defineProps({
   messages: { type: Array, default: () => [] },
+  activities: { type: Array, default: () => [] },
+  processing: { type: Boolean, default: false },
 })
 
 defineEmits(['retry'])
@@ -71,17 +81,36 @@ watch(
   { immediate: true },
 )
 
-/** §25.2 消息数量变化后,等 DOM 更新完再滚到底部。 */
+/** §25.2 消息数量 / 增量文本 / 活动数量变化后滚到底部;用户上翻时不被强拉回底部。 */
+function isNearBottom(element, threshold = 72) {
+  if (!element) return false
+  return element.scrollHeight - element.scrollTop - element.clientHeight <= threshold
+}
+
+let shouldStickToBottom = true
+function onScroll() {
+  shouldStickToBottom = isNearBottom(listRef.value)
+}
+
 function scrollToBottom() {
+  if (!shouldStickToBottom) return
   nextTick(() => {
     const container = listRef.value
-    if (container) {
-      container.scrollTop = container.scrollHeight
-    }
+    if (container) container.scrollTop = container.scrollHeight
   })
 }
 
-watch(() => props.messages.length, scrollToBottom)
+// 只监听"最后一条消息的正文长度",避免对全部消息做深度 watch;
+// 流式增量追加时消息条数不变,但最后一条内容长度会变,仍能触发滚动。
+watch(
+  () => [
+    props.messages.length,
+    props.messages.at(-1)?.content?.length ?? 0,
+    props.activities.length,
+  ],
+  scrollToBottom,
+  { flush: 'post' },
+)
 </script>
 
 <style scoped>
@@ -93,6 +122,8 @@ watch(() => props.messages.length, scrollToBottom)
   min-height: 0;
   padding: 4px 2px 8px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .tm-message-list-empty {

@@ -1,32 +1,50 @@
 <template>
   <!--
-    Agent Activity:只渲染后端真实返回的活动。
+    Agent Activity:只渲染后端真实返回的活动,默认折叠为一行摘要,
+    展开后最多 140px 内部滚动,不再挤压对话正文。
     展示来源是 `code + params`(本地化),`text` 仅作向后兼容兜底;
     DOM 里不出现任何 prompt / 思维链 / tool payload。
   -->
-  <ul class="tm-agent-activity" :aria-label="t('activity.aria_label')">
-    <li
-      v-for="(activity, index) in activities"
-      :key="`${activity.type}-${index}`"
-      class="tm-activity-item"
-      :class="`tm-activity-item--${activity.status}`"
+  <section class="tm-agent-activity-box" :aria-label="t('activity.aria_label')">
+    <button
+      type="button"
+      class="tm-agent-activity-toggle"
+      :aria-expanded="expanded"
+      @click="expanded = !expanded"
     >
-      <span class="tm-activity-icon" aria-hidden="true">{{ activityLabel(activity) }}</span>
-      <span class="tm-activity-text">{{ activityText(activity) }}</span>
-    </li>
-  </ul>
+      <span>{{ processing ? t('chat.thinking_status') : t('activity.aria_label') }}</span>
+      <span class="tm-agent-activity-count">({{ activities.length }})</span>
+      <span aria-hidden="true">{{ expanded ? '▴' : '▾' }}</span>
+    </button>
+
+    <ul v-if="expanded" class="tm-agent-activity" role="list">
+      <li
+        v-for="(activity, index) in activities"
+        :key="`${activity.type}-${index}`"
+        class="tm-activity-item"
+        :class="`tm-activity-item--${activity.status}`"
+      >
+        <span class="tm-activity-icon" aria-hidden="true">{{ activityLabel(activity) }}</span>
+        <span class="tm-activity-text">{{ activityText(activity) }}</span>
+      </li>
+    </ul>
+  </section>
 </template>
 
 <script setup>
+import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { displayCityName } from '../../utils/i18nDisplay'
 
 defineProps({
   activities: { type: Array, default: () => [] },
+  processing: { type: Boolean, default: false },
 })
 
 const { t, te, locale } = useI18n()
+
+const expanded = ref(false)
 
 /**
  * 受控拒绝的具体原因 -> i18n key(任务书 §3.3 的稳定错误码)。
@@ -112,13 +130,45 @@ function activityText(activity) {
 </script>
 
 <style scoped>
+.tm-agent-activity-box {
+  flex: none;
+  min-width: 0;
+  border: 1px solid var(--tm-border);
+  border-radius: 8px;
+  background: var(--tm-surface);
+}
+
+.tm-agent-activity-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--tm-ink);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.tm-agent-activity-count {
+  color: var(--tm-muted);
+}
+
 .tm-agent-activity {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 8px 0 0;
   margin: 0;
+  padding: 8px 10px;
   list-style: none;
+  max-height: 140px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--tm-border);
 }
 
 .tm-activity-item {

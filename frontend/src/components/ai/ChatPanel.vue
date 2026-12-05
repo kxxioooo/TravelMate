@@ -59,14 +59,18 @@
         </div>
       </div>
 
-      <MessageList v-show="hasActiveConversation" :messages="chatStore.messages" @retry="handleSend" />
+      <MessageList
+        v-show="hasActiveConversation"
+        :messages="chatStore.messages"
+        :activities="chatStore.activities"
+        :processing="chatStore.isSending"
+        @retry="handleSend"
+      />
     </div>
 
     <p v-if="chatStore.error" class="tm-chat-error">{{ errorText }}</p>
 
-    <!-- §25.5 只显示真实发生的活动;发送中先显示"正在理解请求……" -->
-    <AgentActivity v-show="chatStore.activities.length" :activities="chatStore.activities" />
-
+    <!-- 活动内容已移入 MessageList 的消息滚动区,不再作为独立 Flex 项挤压正文 -->
     <!-- 任务书 v0.3.5 §6.1:四个开关就在输入区上方,带悬浮说明 -->
     <ChatFeatureControls v-if="hasActiveConversation" />
 
@@ -98,7 +102,6 @@ import { useI18n } from 'vue-i18n'
 import { useChatStore } from '../../stores/chat'
 import { useConversationStore } from '../../stores/conversations'
 import { formatLocalizedError, displayCityName } from '../../utils/i18nDisplay'
-import AgentActivity from './AgentActivity.vue'
 import ChatFeatureControls from './ChatFeatureControls.vue'
 import ChatInput from './ChatInput.vue'
 import ConversationDrawer from './ConversationDrawer.vue'

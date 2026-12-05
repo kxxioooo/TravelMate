@@ -269,7 +269,13 @@ export const useChatStore = defineStore('chat', {
           },
           onStatus: (data) => {
             if (isStale()) return
-            this.streamPhase = data?.phase === 'streaming' ? 'streaming' : 'thinking'
+            // 首个 delta 之后已是 streaming,迟到的 status: thinking 不得倒退回去
+            if (this.streamPhase === 'streaming') return
+            if (data?.phase === 'streaming') {
+              this.streamPhase = 'streaming'
+            } else if (data?.phase === 'thinking') {
+              this.streamPhase = 'thinking'
+            }
           },
           onDelta: (chunk) => {
             if (isStale()) return
